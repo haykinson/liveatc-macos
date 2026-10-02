@@ -15,7 +15,7 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
     
     // VAD & Buffering state (at 16kHz)
     private let targetSampleRate: Double = 16000.0
-    private let preRollCapacity: Int = 6400 // ~400ms at 16kHz
+    private let preRollCapacity: Int = 8000 // ~500ms at 16kHz
     private var preRollBuffer: [Float] = []
     
     private var currentSegment: [Float] = []
@@ -23,12 +23,13 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
     private var lastSpeechTime: Date = Date.distantPast
     private var segmentStartTime: Date = Date.distantPast
     
+    // Squelch & Adaptive Noise Floor Tracking
+    private var noiseFloorRms: Float = 0.008
+    
     // Configurable thresholds for Airband ATC
-    private let voicePeakThreshold: Float = 0.030
-    private let voiceRmsThreshold: Float = 0.009
-    private let hangTime: TimeInterval = 0.55 // seconds of silence before segment completes
-    private let minSegmentDuration: TimeInterval = 0.75 // ignore clicks/squelch bursts < 750ms
-    private let maxSegmentDuration: TimeInterval = 7.5 // cut long transmissions into chunks
+    private let hangTime: TimeInterval = 0.65 // seconds of silence before segment completes
+    private let minSegmentDuration: TimeInterval = 0.70 // ignore clicks/squelch bursts < 700ms
+    private let maxSegmentDuration: TimeInterval = 9.5 // cut long transmissions into chunks
     
     private var activeFeed: ATCFeed?
     private var activeAirport: Airport?
@@ -80,7 +81,7 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         let resampled = resample(mono: mono, from: sampleRate)
         guard !resampled.isEmpty else { return }
         
-        // 3. Compute energy metrics
+        // 3. Compute slice energy metrics
         var sumSq: Float = 0
         var peak: Float = 0
         for s in resampled {
@@ -89,7 +90,6 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
             sumSq += s * s
         }
         let rms = sqrt(sumSq / Float(resampled.count))
-        let isVoice = peak >= voicePeakThreshold || rms >= voiceRmsThreshold
         let now = Date()
         
         var segmentToEmit: SpeechSegment?
@@ -101,7 +101,23 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         }
         let airport = self.activeAirport
         
-        if isVoice {
+        // Adaptive noise floor tracking when idle
+        if !isCapturingSegment {
+            if rms < 0.05 {
+                noiseFloorRms = noiseFloorRms * 0.96 + rms * 0.04
+            }
+        }
+        
+        // Speech detection logic:
+        // Speech requires both RMS and Peak significantly above the ambient noise floor
+        let voiceRmsTrigger = max(0.016, noiseFloorRms * 2.0)
+        let voicePeakTrigger = max(0.045, noiseFloorRms * 3.5)
+        let isVoice = (rms >= voiceRmsTrigger && peak >= voicePeakTrigger)
+        
+        // Hysteresis threshold to sustain an active transmission across brief pauses
+        let isVoiceSustained = isCapturingSegment && (rms >= max(0.011, noiseFloorRms * 1.35) || peak >= max(0.035, noiseFloorRms * 2.2))
+        
+        if isVoice || isVoiceSustained {
             lastSpeechTime = now
             if !isCapturingSegment {
                 isCapturingSegment = true
@@ -118,14 +134,17 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
                 currentSegment.removeAll(keepingCapacity: true)
                 isCapturingSegment = true
                 segmentStartTime = now
-                segmentToEmit = SpeechSegment(
-                    audio: audio,
-                    channel: channel,
-                    feed: feed,
-                    airport: airport,
-                    timestamp: segmentStartTime,
-                    duration: currentDuration
-                )
+                
+                if hasSpeechContent(audio) {
+                    segmentToEmit = SpeechSegment(
+                        audio: audio,
+                        channel: channel,
+                        feed: feed,
+                        airport: airport,
+                        timestamp: segmentStartTime,
+                        duration: currentDuration
+                    )
+                }
             }
         } else {
             if isCapturingSegment {
@@ -134,7 +153,7 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
                 if silenceDuration >= hangTime {
                     // Segment ended
                     let totalDuration = Double(currentSegment.count) / targetSampleRate
-                    if totalDuration >= minSegmentDuration {
+                    if totalDuration >= minSegmentDuration && hasSpeechContent(currentSegment) {
                         let audio = currentSegment
                         segmentToEmit = SpeechSegment(
                             audio: audio,
@@ -164,6 +183,19 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         }
     }
     
+    private func hasSpeechContent(_ audio: [Float]) -> Bool {
+        guard !audio.isEmpty else { return false }
+        var sumSq: Float = 0
+        var peak: Float = 0
+        for s in audio {
+            let a = abs(s)
+            if a > peak { peak = a }
+            sumSq += s * s
+        }
+        let rms = sqrt(sumSq / Float(audio.count))
+        return peak >= 0.040 && rms >= max(0.010, noiseFloorRms * 1.3)
+    }
+    
     /// Reset internal state when stream stops or tunes
     public func reset() {
         os_unfair_lock_lock(&lock)
@@ -173,6 +205,7 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         resampleFraction = 0.0
         lastSample = 0.0
         lastSpeechTime = Date.distantPast
+        noiseFloorRms = 0.008
         os_unfair_lock_unlock(&lock)
     }
     

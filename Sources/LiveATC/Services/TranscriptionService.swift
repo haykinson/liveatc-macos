@@ -85,9 +85,6 @@ public enum TranscriptionServiceState: Equatable, Sendable {
 private final class WhisperWorker: @unchecked Sendable {
     private var whisperKit: WhisperKit?
     private var currentModelIdentifier: String?
-    private var cachedPromptTokens: [Int]?
-    
-    private let defaultAtcPrompt = "Air traffic control radio: runway, taxiway, flight level, climb and maintain, descend, squawk, altimeter, knots, wind, heavies, Delta, American, United, Southwest, SkyWest, JetBlue, Cessna, Boeing, Airbus, cleared to land, cleared for takeoff, contact tower, contact departure."
     
     func initializeModel(
         option: TranscriptionModelOption,
@@ -101,7 +98,6 @@ private final class WhisperWorker: @unchecked Sendable {
         
         whisperKit = nil
         currentModelIdentifier = nil
-        cachedPromptTokens = nil
         
         let folderURL: URL
         if option == .custom {
@@ -113,7 +109,7 @@ private final class WhisperWorker: @unchecked Sendable {
                 throw NSError(domain: "TranscriptionService", code: -2, userInfo: [NSLocalizedDescriptionKey: "Custom model directory does not exist at: \(customPath)"])
             }
         } else {
-            // Download remote model package if not already cached
+            NSLog("[Transcription] Ensuring model is available: %@", option.rawValue)
             folderURL = try await WhisperKit.download(
                 variant: option.rawValue,
                 progressCallback: { progress in
@@ -122,21 +118,18 @@ private final class WhisperWorker: @unchecked Sendable {
             )
         }
         
+        NSLog("[Transcription] Initializing WhisperKit with folder: %@", folderURL.path)
         let kit = try await WhisperKit(
             modelFolder: folderURL.path,
             verbose: false,
-            logLevel: .none,
-            prewarm: true,
+            logLevel: .error,
+            prewarm: false,
             load: true
         )
         
         self.whisperKit = kit
         self.currentModelIdentifier = identifier
-        
-        // Cache ATC vocabulary conditioning tokens
-        if let tokenizer = kit.tokenizer {
-            self.cachedPromptTokens = tokenizer.encode(text: defaultAtcPrompt)
-        }
+        NSLog("[Transcription] WhisperKit initialized successfully for %@", identifier)
     }
     
     func transcribe(audio: [Float]) async throws -> String? {
@@ -144,19 +137,67 @@ private final class WhisperWorker: @unchecked Sendable {
             throw NSError(domain: "TranscriptionService", code: -3, userInfo: [NSLocalizedDescriptionKey: "WhisperKit is not initialized"])
         }
         
+        guard !audio.isEmpty else { return nil }
+        
+        // 1. Peak Normalization: scale audio so Whisper's Mel filterbank receives optimal energy
+        var peak: Float = 0
+        var sumSq: Float = 0
+        for s in audio {
+            let a = abs(s)
+            if a > peak { peak = a }
+            sumSq += s * s
+        }
+        let rms = sqrt(sumSq / Float(audio.count))
+        
+        // Ignore pure digital silence or near-zero noise
+        guard peak > 0.005 else {
+            NSLog("[Transcription] Skipping near-silent buffer (peak: %.4f, rms: %.4f)", peak, rms)
+            return nil
+        }
+        
+        // Target peak around 0.85
+        let scale = min(0.85 / peak, 25.0)
+        let normalizedAudio = audio.map { $0 * scale }
+        
+        let durationSec = Double(audio.count) / 16000.0
+        NSLog("[Transcription] Transcribing segment: %.2fs (%d samples), orig peak: %.3f, rms: %.4f -> scaled %.1fx",
+              durationSec, audio.count, peak, rms, scale)
+        
+        // 2. Decode options: Use fast greedy decoding with KV-cache prefilling
+        // NOTE: We intentionally do NOT set promptTokens here because WhisperKit's
+        // promptTokens implementation bypasses the prefill cache and causes premature
+        // early-stop at token 0.
         var decodeOptions = DecodingOptions(
+            verbose: false,
             task: .transcribe,
             language: "en",
             temperature: 0.0,
+            temperatureFallbackCount: 1,
+            sampleLength: 224,
+            usePrefillPrompt: true,
+            usePrefillCache: true,
             skipSpecialTokens: true,
+            withoutTimestamps: true,
             suppressBlank: true
         )
-        decodeOptions.promptTokens = cachedPromptTokens
+        decodeOptions.firstTokenLogProbThreshold = nil // prevent false rejection on airband distortion
+        decodeOptions.noSpeechThreshold = 0.75
         
-        let results = try await kit.transcribe(audioArray: audio, decodeOptions: decodeOptions)
+        let startTime = CFAbsoluteTimeGetCurrent()
+        let results = try await kit.transcribe(audioArray: normalizedAudio, decodeOptions: decodeOptions)
+        let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+        
         let rawText = results.map { $0.text }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        NSLog("[Transcription] Inference finished in %.2fs. Raw text: '%@'", elapsed, rawText)
         
-        return sanitizeTranscript(rawText)
+        let cleaned = sanitizeTranscript(rawText)
+        if let cleaned = cleaned {
+            NSLog("[Transcription] Accepted transcript: '%@'", cleaned)
+        } else if !rawText.isEmpty {
+            NSLog("[Transcription] Filtered out candidate: '%@'", rawText)
+        }
+        
+        return cleaned
     }
     
     private func sanitizeTranscript(_ text: String) -> String? {
@@ -173,10 +214,11 @@ private final class WhisperWorker: @unchecked Sendable {
         let lower = cleaned.lowercased()
         let hallucinations = [
             "thank you", "thanks for watching", "subtitles by", "bye", "subscribe",
-            "you", "watching", "the end", "silence", "applause"
+            "you", "watching", "the end", "silence", "applause", "transcription by",
+            "thank you very much.", "thank you.", "so", "oh", "um", "uh", "cough"
         ]
         
-        if hallucinations.contains(lower) || lower == "thank you." || lower == "thank you very much." {
+        if hallucinations.contains(lower) {
             return nil
         }
         
@@ -282,6 +324,7 @@ public class TranscriptionService: ObservableObject {
                 self.processNextSegmentIfNeeded()
             } catch {
                 if !Task.isCancelled {
+                    NSLog("[Transcription] Model initialization failed: %@", error.localizedDescription)
                     self.state = .error(error.localizedDescription)
                 }
             }
@@ -291,6 +334,11 @@ public class TranscriptionService: ObservableObject {
     nonisolated public func enqueueSpeechSegment(_ segment: SpeechSegment) {
         Task { @MainActor in
             guard TranscriptionService.shared.isEnabled else { return }
+            // Bound backlog queue to at most 3 segments so transcription stays near real-time
+            if TranscriptionService.shared.segmentQueue.count >= 3 {
+                let dropped = TranscriptionService.shared.segmentQueue.removeFirst()
+                NSLog("[Transcription] Dropping lagged segment: %.2fs", dropped.duration)
+            }
             TranscriptionService.shared.segmentQueue.append(segment)
             TranscriptionService.shared.processNextSegmentIfNeeded()
         }
@@ -304,8 +352,10 @@ public class TranscriptionService: ObservableObject {
         isTranscribing = true
         state = .transcribing
         
-        Task { [weak self] in
-            guard let self = self else { return }
+        let workerRef = self.worker
+        
+        // Execute Whisper inference off the main thread to ensure smooth UI rendering
+        Task.detached(priority: .userInitiated) { [weak self] in
             defer {
                 Task { @MainActor [weak self] in
                     guard let self = self else { return }
@@ -319,8 +369,9 @@ public class TranscriptionService: ObservableObject {
             }
             
             do {
-                if let text = try await self.worker.transcribe(audio: segment.audio) {
-                    await MainActor.run {
+                if let text = try await workerRef.transcribe(audio: segment.audio) {
+                    await MainActor.run { [weak self] in
+                        guard let self = self else { return }
                         let entry = TranscriptEntry(
                             channel: segment.channel,
                             icao: segment.airport?.icao,
@@ -345,7 +396,7 @@ public class TranscriptionService: ObservableObject {
                     }
                 }
             } catch {
-                // Silently skip corrupted or undecodable chunk
+                NSLog("[Transcription] ERROR during transcription: %@", error.localizedDescription)
             }
         }
     }
