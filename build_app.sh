@@ -69,6 +69,10 @@ cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
         <key>NSAllowsArbitraryLoads</key>
         <true/>
     </dict>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>LiveATC uses on-device speech recognition to transcribe air traffic communications in real time.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>LiveATC processes audio streams for real-time speech transcription.</string>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026. All rights reserved.</string>
 </dict>

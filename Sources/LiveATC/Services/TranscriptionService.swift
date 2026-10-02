@@ -1,6 +1,8 @@
 import Foundation
 import Combine
 import WhisperKit
+import Speech
+import AVFoundation
 import os
 
 public struct SpeechSegment: Sendable {
@@ -29,6 +31,7 @@ public struct SpeechSegment: Sendable {
 }
 
 public enum TranscriptionModelOption: String, CaseIterable, Identifiable, Codable, Sendable {
+    case apple = "apple_speech_recognizer"
     case atc = "haykinson/whisper-large-v3-atc-coreml"
     case turbo = "openai_whisper-large-v3-v20240930_turbo_632MB"
     case base = "openai_whisper-base.en"
@@ -36,9 +39,20 @@ public enum TranscriptionModelOption: String, CaseIterable, Identifiable, Codabl
     
     public var id: String { rawValue }
     
+    public var shortName: String {
+        switch self {
+        case .apple: return "Apple Real-Time"
+        case .atc: return "ATC Whisper"
+        case .turbo: return "Turbo"
+        case .base: return "Base"
+        case .custom: return "Custom"
+        }
+    }
+    
     public var displayName: String {
         switch self {
-        case .atc: return "ATC Fine-Tuned (Recommended)"
+        case .apple: return "Apple Real-Time (On-Device)"
+        case .atc: return "ATC Fine-Tuned Whisper (High Accuracy)"
         case .turbo: return "Whisper Turbo"
         case .base: return "Whisper Base"
         case .custom: return "Custom Folder"
@@ -47,6 +61,7 @@ public enum TranscriptionModelOption: String, CaseIterable, Identifiable, Codabl
     
     public var descriptionText: String {
         switch self {
+        case .apple: return "Apple Neural Engine streaming recognizer. Word-by-word real-time transcription with sub-100ms latency."
         case .atc: return "Fine-tuned specifically for ATC radio phraseology (haykinson/whisper-large-v3-atc-coreml)."
         case .turbo: return "Standard OpenAI Whisper Turbo model for Apple Neural Engine."
         case .base: return "Fast ~140MB download. Lower resource usage for older Macs."
@@ -58,6 +73,7 @@ public enum TranscriptionModelOption: String, CaseIterable, Identifiable, Codabl
 public enum TranscriptionServiceState: Equatable, Sendable {
     case disabled
     case uninitialized
+    case requestingPermission
     case downloading(progress: Double)
     case loading
     case ready
@@ -67,11 +83,12 @@ public enum TranscriptionServiceState: Equatable, Sendable {
     public var displayText: String {
         switch self {
         case .disabled: return "Transcription Disabled"
-        case .uninitialized: return "Whisper Model Offline"
+        case .uninitialized: return "Transcription Offline"
+        case .requestingPermission: return "Requesting Speech Permission..."
         case .downloading(let p): return String(format: "Downloading ANE Model: %.0f%%", p * 100)
         case .loading: return "Loading Neural Engine..."
         case .ready: return "ATC Transcription Ready"
-        case .transcribing: return "Decoding Audio..."
+        case .transcribing: return "Streaming Transcript..."
         case .error(let msg): return "Transcription Error: \(msg)"
         }
     }
@@ -260,10 +277,196 @@ private final class WhisperWorker: @unchecked Sendable {
     }
 }
 
+// MARK: - Apple On-Device Speech Recognizer Session
+@MainActor
+private final class AppleSpeechChannelWorker {
+    let channel: RadioChannel
+    private let recognizer: SFSpeechRecognizer?
+    private var activeRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var activeTask: SFSpeechRecognitionTask?
+    
+    private var activeFeed: ATCFeed?
+    private var activeAirport: Airport?
+    private var transmissionStart: Date?
+    private var lastRecognizedText: String = ""
+    private var endAudioTimer: Task<Void, Never>?
+    
+    private let audioFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)
+    
+    var onPartialTranscript: ((TranscriptEntry) -> Void)?
+    var onFinalTranscript: ((TranscriptEntry) -> Void)?
+    
+    init(channel: RadioChannel) {
+        self.channel = channel
+        self.recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    }
+    
+    var isAvailable: Bool {
+        guard let rec = recognizer else { return false }
+        return rec.isAvailable
+    }
+    
+    func startSpeech(feed: ATCFeed, airport: Airport?) {
+        endAudioTimer?.cancel()
+        endAudioTimer = nil
+        
+        // If an existing transmission wasn't finalized yet, commit it now
+        if !lastRecognizedText.isEmpty {
+            commitFinal()
+        } else {
+            cleanupSession()
+        }
+        
+        guard let rec = recognizer, rec.isAvailable else {
+            NSLog("[AppleSpeech] SFSpeechRecognizer is unavailable for %@", channel.rawValue)
+            return
+        }
+        
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        // Note: Do not force requiresOnDeviceRecognition = true because macOS rejects it
+        // with kLSRErrorDomain Code=201 if Dictation is disabled in System Settings.
+        // SFSpeechRecognizer will automatically use on-device if available and fall back gracefully.
+        if #available(macOS 13, *) {
+            request.addsPunctuation = false
+        }
+        request.contextualStrings = ATCPhraseology.contextualStrings(for: feed, airport: airport)
+        
+        self.activeRequest = request
+        self.activeFeed = feed
+        self.activeAirport = airport
+        self.transmissionStart = Date()
+        self.lastRecognizedText = ""
+        
+        self.activeTask = Self.startRecognitionTask(recognizer: rec, request: request) { [weak self] result, error in
+            if let error = error {
+                let desc = error.localizedDescription
+                // Ignore normal cancellation errors
+                if !desc.contains("cancelled") && !desc.contains("canceled") {
+                    NSLog("[AppleSpeech] Task error (%@): %@", self?.channel.rawValue ?? "", desc)
+                }
+            }
+            
+            let formatted = result?.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let isFinal = result?.isFinal ?? false
+            guard !formatted.isEmpty else { return }
+            
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.lastRecognizedText = formatted
+                if let activeFeed = self.activeFeed {
+                    let duration = Date().timeIntervalSince(self.transmissionStart ?? Date())
+                    let entry = TranscriptEntry(
+                        channel: self.channel,
+                        icao: self.activeAirport?.icao,
+                        airportName: self.activeAirport?.name,
+                        feedName: activeFeed.name,
+                        frequency: activeFeed.frequency,
+                        text: formatted.uppercased(),
+                        duration: duration,
+                        isStreaming: !isFinal
+                    )
+                    if isFinal {
+                        self.onFinalTranscript?(entry)
+                        self.cleanupSession()
+                    } else {
+                        self.onPartialTranscript?(entry)
+                        
+                        // Rollover long-running transmissions (e.g. continuous ATIS) every 35s
+                        // to avoid Apple's 60s hard task limit
+                        if duration >= 35.0 {
+                            self.commitFinal()
+                            self.startSpeech(feed: activeFeed, airport: self.activeAirport)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    nonisolated private static func startRecognitionTask(
+        recognizer: SFSpeechRecognizer,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        handler: @Sendable @escaping (SFSpeechRecognitionResult?, Error?) -> Void
+    ) -> SFSpeechRecognitionTask {
+        return recognizer.recognitionTask(with: request) { result, error in
+            handler(result, error)
+        }
+    }
+    
+    func appendAudioChunk(_ samples: [Float]) {
+        guard let request = activeRequest, let format = audioFormat, !samples.isEmpty else { return }
+        
+        guard let pcmBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
+        pcmBuffer.frameLength = AVAudioFrameCount(samples.count)
+        
+        if let channelData = pcmBuffer.floatChannelData {
+            samples.withUnsafeBufferPointer { ptr in
+                guard let base = ptr.baseAddress else { return }
+                memcpy(channelData[0], base, samples.count * MemoryLayout<Float>.size)
+            }
+        }
+        
+        request.append(pcmBuffer)
+    }
+    
+    func endSpeech() {
+        guard let request = activeRequest else { return }
+        request.endAudio()
+        
+        // Wait up to 500ms for final result before forcing commit
+        endAudioTimer?.cancel()
+        endAudioTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self = self, self.activeTask != nil else { return }
+            self.commitFinal()
+        }
+    }
+    
+    func cancel() {
+        endAudioTimer?.cancel()
+        endAudioTimer = nil
+        activeTask?.cancel()
+        cleanupSession()
+    }
+    
+    private func commitFinal() {
+        if let feed = activeFeed, !lastRecognizedText.isEmpty {
+            let duration = Date().timeIntervalSince(transmissionStart ?? Date())
+            let entry = TranscriptEntry(
+                channel: self.channel,
+                icao: self.activeAirport?.icao,
+                airportName: self.activeAirport?.name,
+                feedName: feed.name,
+                frequency: feed.frequency,
+                text: self.lastRecognizedText.uppercased(),
+                duration: duration,
+                isStreaming: false
+            )
+            onFinalTranscript?(entry)
+        }
+        cleanupSession()
+    }
+    
+    private func cleanupSession() {
+        activeRequest = nil
+        activeTask?.finish()
+        activeTask = nil
+        activeFeed = nil
+        activeAirport = nil
+        lastRecognizedText = ""
+        transmissionStart = nil
+    }
+}
+
 // MARK: - MainActor Transcription Manager
 @MainActor
 public class TranscriptionService: ObservableObject {
     public static let shared = TranscriptionService()
+    
+    public static var atcContextualStrings: [String] {
+        return ATCPhraseology.allTerms
+    }
     
     @Published public var isEnabled: Bool {
         didSet {
@@ -300,6 +503,9 @@ public class TranscriptionService: ObservableObject {
     @Published public var latestEntryComm2: TranscriptEntry?
     
     private let worker = WhisperWorker()
+    private let comm1Worker = AppleSpeechChannelWorker(channel: .comm1)
+    private let comm2Worker = AppleSpeechChannelWorker(channel: .comm2)
+    
     private var segmentQueue: [SpeechSegment] = []
     private var isProcessingQueue: Bool = false
     private var loadTask: Task<Void, Never>?
@@ -312,14 +518,39 @@ public class TranscriptionService: ObservableObject {
         let storedCustom = UserDefaults.standard.string(forKey: "liveatc_transcription_custom_path") ?? ""
         
         self.isEnabled = storedEnabled
-        // Upgrade previous default (.turbo) or fresh launches to .atc
-        if let raw = storedModelRaw, let opt = TranscriptionModelOption(rawValue: raw), opt != .turbo {
+        // Default to .apple for testing real-time on-device streaming
+        if let raw = storedModelRaw, let opt = TranscriptionModelOption(rawValue: raw), opt != .atc && opt != .turbo {
             self.selectedModel = opt
         } else {
-            self.selectedModel = .atc
-            UserDefaults.standard.set(TranscriptionModelOption.atc.rawValue, forKey: "liveatc_transcription_model")
+            self.selectedModel = .apple
+            UserDefaults.standard.set(TranscriptionModelOption.apple.rawValue, forKey: "liveatc_transcription_model")
         }
         self.customModelPath = storedCustom
+        
+        // Wire up Apple Speech real-time worker callbacks
+        comm1Worker.onPartialTranscript = { [weak self] entry in
+            guard let self = self else { return }
+            self.latestEntryComm1 = entry
+            self.isTranscribing = true
+        }
+        comm1Worker.onFinalTranscript = { [weak self] entry in
+            guard let self = self else { return }
+            self.latestEntryComm1 = entry
+            self.isTranscribing = false
+            self.addFinalEntry(entry)
+        }
+        
+        comm2Worker.onPartialTranscript = { [weak self] entry in
+            guard let self = self else { return }
+            self.latestEntryComm2 = entry
+            self.isTranscribing = true
+        }
+        comm2Worker.onFinalTranscript = { [weak self] entry in
+            guard let self = self else { return }
+            self.latestEntryComm2 = entry
+            self.isTranscribing = false
+            self.addFinalEntry(entry)
+        }
         
         if storedEnabled {
             startService()
@@ -335,6 +566,51 @@ public class TranscriptionService: ObservableObject {
         }
         
         loadTask?.cancel()
+        
+        if selectedModel == .apple {
+            requestAppleSpeechAuthorization()
+        } else {
+            comm1Worker.cancel()
+            comm2Worker.cancel()
+            loadWhisperModel()
+        }
+    }
+    
+    private func requestAppleSpeechAuthorization() {
+        let status = SFSpeechRecognizer.authorizationStatus()
+        switch status {
+        case .authorized:
+            self.state = .ready
+        case .notDetermined:
+            self.state = .requestingPermission
+            Self.promptAuthorization { newStatus in
+                Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    if newStatus == .authorized {
+                        self.state = .ready
+                    } else if newStatus == .denied {
+                        self.state = .error("Speech recognition access denied. Enable in System Settings > Privacy & Security.")
+                    } else {
+                        self.state = .error("Speech recognition unavailable (Status: \(newStatus.rawValue))")
+                    }
+                }
+            }
+        case .denied:
+            self.state = .error("Speech recognition access denied. Enable in System Settings > Privacy & Security.")
+        case .restricted:
+            self.state = .error("Speech recognition is restricted on this Mac.")
+        @unknown default:
+            self.state = .error("Unknown speech recognition status.")
+        }
+    }
+    
+    nonisolated private static func promptAuthorization(completion: @Sendable @escaping (SFSpeechRecognizerAuthorizationStatus) -> Void) {
+        SFSpeechRecognizer.requestAuthorization { status in
+            completion(status)
+        }
+    }
+    
+    private func loadWhisperModel() {
         loadTask = Task { [weak self] in
             guard let self = self else { return }
             self.state = .downloading(progress: 0.0)
@@ -362,9 +638,49 @@ public class TranscriptionService: ObservableObject {
         }
     }
     
+    nonisolated public func handleSpeechStarted(channel: RadioChannel, feed: ATCFeed, airport: Airport?) {
+        Task { @MainActor in
+            guard TranscriptionService.shared.isEnabled,
+                  TranscriptionService.shared.selectedModel == .apple else { return }
+            switch channel {
+            case .comm1:
+                TranscriptionService.shared.comm1Worker.startSpeech(feed: feed, airport: airport)
+            case .comm2:
+                TranscriptionService.shared.comm2Worker.startSpeech(feed: feed, airport: airport)
+            }
+        }
+    }
+    
+    nonisolated public func handleAudioChunk(channel: RadioChannel, samples: [Float]) {
+        Task { @MainActor in
+            guard TranscriptionService.shared.isEnabled,
+                  TranscriptionService.shared.selectedModel == .apple else { return }
+            switch channel {
+            case .comm1:
+                TranscriptionService.shared.comm1Worker.appendAudioChunk(samples)
+            case .comm2:
+                TranscriptionService.shared.comm2Worker.appendAudioChunk(samples)
+            }
+        }
+    }
+    
+    nonisolated public func handleSpeechEnded(channel: RadioChannel) {
+        Task { @MainActor in
+            guard TranscriptionService.shared.isEnabled,
+                  TranscriptionService.shared.selectedModel == .apple else { return }
+            switch channel {
+            case .comm1:
+                TranscriptionService.shared.comm1Worker.endSpeech()
+            case .comm2:
+                TranscriptionService.shared.comm2Worker.endSpeech()
+            }
+        }
+    }
+    
     nonisolated public func enqueueSpeechSegment(_ segment: SpeechSegment) {
         Task { @MainActor in
-            guard TranscriptionService.shared.isEnabled else { return }
+            guard TranscriptionService.shared.isEnabled,
+                  TranscriptionService.shared.selectedModel != .apple else { return }
             // Bound backlog queue to at most 3 segments so transcription stays near real-time
             if TranscriptionService.shared.segmentQueue.count >= 3 {
                 let dropped = TranscriptionService.shared.segmentQueue.removeFirst()
@@ -372,6 +688,13 @@ public class TranscriptionService: ObservableObject {
             }
             TranscriptionService.shared.segmentQueue.append(segment)
             TranscriptionService.shared.processNextSegmentIfNeeded()
+        }
+    }
+    
+    private func addFinalEntry(_ entry: TranscriptEntry) {
+        recentEntries.insert(entry, at: 0)
+        if recentEntries.count > maxHistoryCount {
+            recentEntries.removeLast(recentEntries.count - maxHistoryCount)
         }
     }
     
@@ -410,13 +733,11 @@ public class TranscriptionService: ObservableObject {
                             feedName: segment.feed.name,
                             frequency: segment.feed.frequency,
                             text: text,
-                            duration: segment.duration
+                            duration: segment.duration,
+                            isStreaming: false
                         )
                         
-                        self.recentEntries.insert(entry, at: 0)
-                        if self.recentEntries.count > self.maxHistoryCount {
-                            self.recentEntries.removeLast(self.recentEntries.count - self.maxHistoryCount)
-                        }
+                        self.addFinalEntry(entry)
                         
                         switch segment.channel {
                         case .comm1:

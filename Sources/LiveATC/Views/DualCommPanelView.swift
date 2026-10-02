@@ -304,17 +304,28 @@ private struct CommTranscriptionRow: View {
                 HStack(spacing: 4) {
                     Image(systemName: "quote.bubble.fill")
                         .font(.system(size: 9))
-                    Text("LIVE TRANSCRIPT (RX)")
+                    Text(entry?.isStreaming == true ? "LIVE STREAMING (RX)" : "LIVE TRANSCRIPT (RX)")
                         .font(.system(size: 9, weight: .black, design: .monospaced))
                 }
-                .foregroundStyle(accent)
+                .foregroundStyle(entry?.isStreaming == true ? Color.green : accent)
                 
                 Spacer()
                 
                 if let entry = entry {
-                    Text(entry.formattedTime)
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    if entry.isStreaming {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 5, height: 5)
+                            Text("LIVE")
+                                .font(.system(size: 8, weight: .black, design: .monospaced))
+                                .foregroundStyle(.red)
+                        }
+                    } else {
+                        Text(entry.formattedTime)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
                     
                     Button {
                         NSPasteboard.general.clearContents()
@@ -334,16 +345,19 @@ private struct CommTranscriptionRow: View {
             }
             
             if let entry = entry {
-                Text(entry.text)
+                Text(entry.text + (entry.isStreaming ? " ▋" : ""))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .lineLimit(2)
+                    .truncationMode(entry.isStreaming ? .head : .tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(transcription.isEnabled ? "Waiting for speech transmission on \(channel.rawValue)..." : "Transcription disabled")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(8)

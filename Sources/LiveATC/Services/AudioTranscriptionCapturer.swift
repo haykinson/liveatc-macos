@@ -6,6 +6,9 @@ import os
 public final class AudioTranscriptionCapturer: @unchecked Sendable {
     public let channel: RadioChannel
     public var onSegmentReady: ((SpeechSegment) -> Void)?
+    public var onSpeechStarted: ((ATCFeed, Airport?) -> Void)?
+    public var onAudioChunk: (([Float]) -> Void)?
+    public var onSpeechEnded: (() -> Void)?
     
     private var lock = os_unfair_lock()
     
@@ -93,6 +96,10 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         let now = Date()
         
         var segmentToEmit: SpeechSegment?
+        var speechStartedFeed: ATCFeed?
+        var speechStartedAirport: Airport?
+        var audioChunkToEmit: [Float]?
+        var speechEnded: Bool = false
         
         os_unfair_lock_lock(&lock)
         guard let feed = self.activeFeed else {
@@ -124,10 +131,19 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
                 segmentStartTime = now
                 currentSegment.removeAll(keepingCapacity: true)
                 currentSegment.append(contentsOf: preRollBuffer)
+                
+                speechStartedFeed = feed
+                speechStartedAirport = airport
+                
+                var initialAudio = preRollBuffer
+                initialAudio.append(contentsOf: resampled)
+                audioChunkToEmit = initialAudio
+            } else {
+                audioChunkToEmit = resampled
             }
             currentSegment.append(contentsOf: resampled)
             
-            // Check if current segment exceeded max chunk duration
+            // Check if current segment exceeded max chunk duration for Whisper batching
             let currentDuration = Double(currentSegment.count) / targetSampleRate
             if currentDuration >= maxSegmentDuration {
                 let audio = currentSegment
@@ -149,6 +165,7 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         } else {
             if isCapturingSegment {
                 currentSegment.append(contentsOf: resampled)
+                audioChunkToEmit = resampled
                 let silenceDuration = now.timeIntervalSince(lastSpeechTime)
                 if silenceDuration >= hangTime {
                     // Segment ended
@@ -164,6 +181,7 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
                             duration: totalDuration
                         )
                     }
+                    speechEnded = true
                     isCapturingSegment = false
                     currentSegment.removeAll(keepingCapacity: true)
                 }
@@ -178,6 +196,15 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         
         os_unfair_lock_unlock(&lock)
         
+        if let feed = speechStartedFeed {
+            onSpeechStarted?(feed, speechStartedAirport)
+        }
+        if let chunk = audioChunkToEmit {
+            onAudioChunk?(chunk)
+        }
+        if speechEnded {
+            onSpeechEnded?()
+        }
         if let segment = segmentToEmit {
             onSegmentReady?(segment)
         }
@@ -198,7 +225,9 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
     
     /// Reset internal state when stream stops or tunes
     public func reset() {
+        var wasCapturing = false
         os_unfair_lock_lock(&lock)
+        wasCapturing = isCapturingSegment
         isCapturingSegment = false
         currentSegment.removeAll(keepingCapacity: true)
         preRollBuffer.removeAll(keepingCapacity: true)
@@ -207,6 +236,10 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         lastSpeechTime = Date.distantPast
         noiseFloorRms = 0.008
         os_unfair_lock_unlock(&lock)
+        
+        if wasCapturing {
+            onSpeechEnded?()
+        }
     }
     
     // MARK: - Linear Resampler to 16,000 Hz

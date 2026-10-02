@@ -29,7 +29,14 @@ public struct LiveTranscriptionBarView: View {
         HStack(spacing: 10) {
             // Live / State Badge
             HStack(spacing: 5) {
-                if transcription.isTranscribing {
+                if let entry = activeEntry, entry.isStreaming {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                    Text("STREAMING")
+                        .font(.system(size: 9, weight: .black, design: .monospaced))
+                        .foregroundStyle(.green)
+                } else if transcription.isTranscribing {
                     ProgressView()
                         .controlSize(.mini)
                     Text("DECODING")
@@ -55,6 +62,7 @@ public struct LiveTranscriptionBarView: View {
             .padding(.vertical, 3)
             .background(Color(nsColor: .controlBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 5))
+            .layoutPriority(2)
             
             // Latest Transcript Snippet
             if let entry = activeEntry {
@@ -67,27 +75,33 @@ public struct LiveTranscriptionBarView: View {
                         .background(entry.channel == .comm1 ? Color.green.opacity(0.2) : Color.cyan.opacity(0.2))
                         .foregroundStyle(entry.channel == .comm1 ? Color.green : Color.cyan)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .layoutPriority(1)
                     
                     if let icao = entry.icao {
                         Text(icao)
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundStyle(.secondary)
+                            .layoutPriority(1)
                     }
                     
-                    Text(entry.text)
+                    Text(entry.text + (entry.isStreaming ? " ▋" : ""))
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .truncationMode(entry.isStreaming ? .head : .tail)
                         .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
             } else {
                 Text(transcription.isEnabled ? "Monitoring airband audio for transmissions..." : "Transcription is currently turned off.")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             
-            Spacer()
+            Spacer(minLength: 8)
             
             // Action Buttons
             HStack(spacing: 6) {
@@ -137,6 +151,7 @@ public struct LiveTranscriptionBarView: View {
                 .buttonStyle(.plain)
                 .help("Open full transcription history scrollback")
             }
+            .layoutPriority(2)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)

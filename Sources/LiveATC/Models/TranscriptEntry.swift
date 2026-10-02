@@ -10,6 +10,7 @@ public struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
     public let frequency: String?
     public let text: String
     public let duration: TimeInterval
+    public let isStreaming: Bool
     
     public init(
         id: UUID = UUID(),
@@ -20,7 +21,8 @@ public struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
         feedName: String,
         frequency: String? = nil,
         text: String,
-        duration: TimeInterval = 0
+        duration: TimeInterval = 0,
+        isStreaming: Bool = false
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -31,6 +33,7 @@ public struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
         self.frequency = frequency
         self.text = text
         self.duration = duration
+        self.isStreaming = isStreaming
     }
     
     public var formattedTime: String {

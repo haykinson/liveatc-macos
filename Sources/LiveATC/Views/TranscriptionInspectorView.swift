@@ -145,19 +145,23 @@ public struct TranscriptionInspectorView: View {
             
             // Model Picker
             VStack(alignment: .leading, spacing: 6) {
-                Text("Whisper Model Variant:")
+                Text("Transcription Engine & Model:")
                     .font(.system(size: 11, weight: .semibold))
                 
                 Picker("", selection: $transcription.selectedModel) {
                     ForEach(TranscriptionModelOption.allCases) { opt in
-                        Text(opt.displayName).tag(opt)
+                        Text(opt.shortName).tag(opt)
                     }
                 }
                 .pickerStyle(.segmented)
                 
-                Text(transcription.selectedModel.descriptionText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(transcription.selectedModel.displayName)
+                        .font(.system(size: 11, weight: .bold))
+                    Text(transcription.selectedModel.descriptionText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
             }
             
             // Custom Model Folder Path Picker (for jacktol/whisper-large-v3-finetuned-for-ATC)
@@ -396,7 +400,7 @@ public struct TranscriptionInspectorView: View {
         switch transcription.state {
         case .ready: return .green
         case .transcribing: return .orange
-        case .downloading: return .yellow
+        case .downloading, .requestingPermission: return .yellow
         case .loading: return .blue
         case .disabled, .uninitialized: return .gray
         case .error: return .red
