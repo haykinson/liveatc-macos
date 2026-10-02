@@ -85,7 +85,9 @@ final class LiveAudioQueuePlayer: NSObject, URLSessionDataDelegate, @unchecked S
                     var enableMetering: UInt32 = 1
                     AudioQueueSetProperty(q, kAudioQueueProperty_EnableLevelMetering, &enableMetering, UInt32(MemoryLayout<UInt32>.size))
                     AudioQueueSetParameter(q, kAudioQueueParam_Volume, engine.currentVolume)
-                    AudioQueueSetParameter(q, kAudioQueueParam_Pan, engine.currentPan)
+                    // Note: AudioQueue kAudioQueueParam_Pan is inverted on macOS playback output,
+                    // so negate pan so negative (-1.0) maps to Left speaker and positive (+1.0) maps to Right speaker.
+                    AudioQueueSetParameter(q, kAudioQueueParam_Pan, -engine.currentPan)
                 }
             }
         }, { clientData, numberBytes, numberPackets, inputData, packetDescriptions in
@@ -249,7 +251,9 @@ final class LiveAudioQueuePlayer: NSObject, URLSessionDataDelegate, @unchecked S
     func setPan(_ p: Float) {
         currentPan = p
         if let q = audioQueue {
-            AudioQueueSetParameter(q, kAudioQueueParam_Pan, p)
+            // Note: AudioQueue kAudioQueueParam_Pan is inverted on macOS playback output,
+            // so negate pan so negative (-1.0) maps to Left speaker and positive (+1.0) maps to Right speaker.
+            AudioQueueSetParameter(q, kAudioQueueParam_Pan, -p)
         }
     }
     
