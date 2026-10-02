@@ -1,0 +1,210 @@
+import Foundation
+import os
+
+/// Thread-safe audio capture and voice-activity segmentation that downmixes and resamples
+/// raw audio streams to 16,000 Hz mono Float32 arrays for Whisper inference.
+public final class AudioTranscriptionCapturer: @unchecked Sendable {
+    public let channel: RadioChannel
+    public var onSegmentReady: ((SpeechSegment) -> Void)?
+    
+    private var lock = os_unfair_lock()
+    
+    // Resampling state
+    private var resampleFraction: Double = 0.0
+    private var lastSample: Float = 0.0
+    
+    // VAD & Buffering state (at 16kHz)
+    private let targetSampleRate: Double = 16000.0
+    private let preRollCapacity: Int = 6400 // ~400ms at 16kHz
+    private var preRollBuffer: [Float] = []
+    
+    private var currentSegment: [Float] = []
+    private var isCapturingSegment: Bool = false
+    private var lastSpeechTime: Date = Date.distantPast
+    private var segmentStartTime: Date = Date.distantPast
+    
+    // Configurable thresholds for Airband ATC
+    private let voicePeakThreshold: Float = 0.030
+    private let voiceRmsThreshold: Float = 0.009
+    private let hangTime: TimeInterval = 0.55 // seconds of silence before segment completes
+    private let minSegmentDuration: TimeInterval = 0.75 // ignore clicks/squelch bursts < 750ms
+    private let maxSegmentDuration: TimeInterval = 7.5 // cut long transmissions into chunks
+    
+    private var activeFeed: ATCFeed?
+    private var activeAirport: Airport?
+    
+    public init(channel: RadioChannel) {
+        self.channel = channel
+        self.preRollBuffer.reserveCapacity(preRollCapacity)
+    }
+    
+    public func setStation(feed: ATCFeed, airport: Airport?) {
+        os_unfair_lock_lock(&lock)
+        self.activeFeed = feed
+        self.activeAirport = airport
+        os_unfair_lock_unlock(&lock)
+    }
+    
+    public func clearStation() {
+        os_unfair_lock_lock(&lock)
+        self.activeFeed = nil
+        self.activeAirport = nil
+        os_unfair_lock_unlock(&lock)
+    }
+    
+    /// Process incoming decoded audio PCM samples from the stream player.
+    public func processAudio(
+        samples: [Float],
+        sampleRate: Double,
+        channels: Int
+    ) {
+        guard !samples.isEmpty, sampleRate > 0 else { return }
+        
+        // 1. Convert to mono
+        let mono: [Float]
+        if channels <= 1 {
+            mono = samples
+        } else {
+            var m = [Float](repeating: 0, count: samples.count / channels)
+            for i in 0..<m.count {
+                var sum: Float = 0
+                for c in 0..<channels {
+                    sum += samples[i * channels + c]
+                }
+                m[i] = sum / Float(channels)
+            }
+            mono = m
+        }
+        
+        // 2. Resample to 16,000 Hz
+        let resampled = resample(mono: mono, from: sampleRate)
+        guard !resampled.isEmpty else { return }
+        
+        // 3. Compute energy metrics
+        var sumSq: Float = 0
+        var peak: Float = 0
+        for s in resampled {
+            let a = abs(s)
+            if a > peak { peak = a }
+            sumSq += s * s
+        }
+        let rms = sqrt(sumSq / Float(resampled.count))
+        let isVoice = peak >= voicePeakThreshold || rms >= voiceRmsThreshold
+        let now = Date()
+        
+        var segmentToEmit: SpeechSegment?
+        
+        os_unfair_lock_lock(&lock)
+        guard let feed = self.activeFeed else {
+            os_unfair_lock_unlock(&lock)
+            return
+        }
+        let airport = self.activeAirport
+        
+        if isVoice {
+            lastSpeechTime = now
+            if !isCapturingSegment {
+                isCapturingSegment = true
+                segmentStartTime = now
+                currentSegment.removeAll(keepingCapacity: true)
+                currentSegment.append(contentsOf: preRollBuffer)
+            }
+            currentSegment.append(contentsOf: resampled)
+            
+            // Check if current segment exceeded max chunk duration
+            let currentDuration = Double(currentSegment.count) / targetSampleRate
+            if currentDuration >= maxSegmentDuration {
+                let audio = currentSegment
+                currentSegment.removeAll(keepingCapacity: true)
+                isCapturingSegment = true
+                segmentStartTime = now
+                segmentToEmit = SpeechSegment(
+                    audio: audio,
+                    channel: channel,
+                    feed: feed,
+                    airport: airport,
+                    timestamp: segmentStartTime,
+                    duration: currentDuration
+                )
+            }
+        } else {
+            if isCapturingSegment {
+                currentSegment.append(contentsOf: resampled)
+                let silenceDuration = now.timeIntervalSince(lastSpeechTime)
+                if silenceDuration >= hangTime {
+                    // Segment ended
+                    let totalDuration = Double(currentSegment.count) / targetSampleRate
+                    if totalDuration >= minSegmentDuration {
+                        let audio = currentSegment
+                        segmentToEmit = SpeechSegment(
+                            audio: audio,
+                            channel: channel,
+                            feed: feed,
+                            airport: airport,
+                            timestamp: segmentStartTime,
+                            duration: totalDuration
+                        )
+                    }
+                    isCapturingSegment = false
+                    currentSegment.removeAll(keepingCapacity: true)
+                }
+            } else {
+                // Update pre-roll circular buffer
+                preRollBuffer.append(contentsOf: resampled)
+                if preRollBuffer.count > preRollCapacity {
+                    preRollBuffer.removeFirst(preRollBuffer.count - preRollCapacity)
+                }
+            }
+        }
+        
+        os_unfair_lock_unlock(&lock)
+        
+        if let segment = segmentToEmit {
+            onSegmentReady?(segment)
+        }
+    }
+    
+    /// Reset internal state when stream stops or tunes
+    public func reset() {
+        os_unfair_lock_lock(&lock)
+        isCapturingSegment = false
+        currentSegment.removeAll(keepingCapacity: true)
+        preRollBuffer.removeAll(keepingCapacity: true)
+        resampleFraction = 0.0
+        lastSample = 0.0
+        lastSpeechTime = Date.distantPast
+        os_unfair_lock_unlock(&lock)
+    }
+    
+    // MARK: - Linear Resampler to 16,000 Hz
+    private func resample(mono: [Float], from srcRate: Double) -> [Float] {
+        if abs(srcRate - targetSampleRate) < 1.0 {
+            return mono
+        }
+        
+        let ratio = srcRate / targetSampleRate
+        var output = [Float]()
+        let estimatedCount = Int(Double(mono.count) / ratio) + 2
+        output.reserveCapacity(estimatedCount)
+        
+        var pos = resampleFraction
+        let monoCount = mono.count
+        
+        while pos < Double(monoCount) {
+            let idx = Int(pos)
+            let frac = Float(pos - Double(idx))
+            let s0 = mono[idx]
+            let s1 = (idx + 1 < monoCount) ? mono[idx + 1] : s0
+            let val = s0 + frac * (s1 - s0)
+            output.append(val)
+            pos += ratio
+        }
+        
+        resampleFraction = pos - Double(monoCount)
+        if let last = mono.last {
+            lastSample = last
+        }
+        
+        return output
+    }
+}

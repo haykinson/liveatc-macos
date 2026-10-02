@@ -141,6 +141,12 @@ public struct DualCommPanelView: View {
                         player: player,
                         accent: accent
                     )
+                    
+                    // Live Transcription Row
+                    CommTranscriptionRow(
+                        channel: channel,
+                        accent: accent
+                    )
                 }
             } else {
                 VStack(spacing: 8) {
@@ -281,3 +287,69 @@ private struct CommStationMeterView: View {
         }
     }
 }
+
+private struct CommTranscriptionRow: View {
+    let channel: RadioChannel
+    let accent: Color
+    @ObservedObject private var transcription = TranscriptionService.shared
+    @State private var copied: Bool = false
+    
+    private var entry: TranscriptEntry? {
+        channel == .comm1 ? transcription.latestEntryComm1 : transcription.latestEntryComm2
+    }
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                HStack(spacing: 4) {
+                    Image(systemName: "quote.bubble.fill")
+                        .font(.system(size: 9))
+                    Text("LIVE TRANSCRIPT (RX)")
+                        .font(.system(size: 9, weight: .black, design: .monospaced))
+                }
+                .foregroundStyle(accent)
+                
+                Spacer()
+                
+                if let entry = entry {
+                    Text(entry.formattedTime)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(entry.text, forType: .string)
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                            copied = false
+                        }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9))
+                            .foregroundStyle(copied ? .green : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy transcript")
+                }
+            }
+            
+            if let entry = entry {
+                Text(entry.text)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+            } else {
+                Text(transcription.isEnabled ? "Waiting for speech transmission on \(channel.rawValue)..." : "Transcription disabled")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(8)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(accent.opacity(0.2), lineWidth: 1))
+    }
+}
+

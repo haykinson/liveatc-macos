@@ -5,6 +5,8 @@ public struct PlayerHeaderView: View {
     @ObservedObject public var recorder: StreamRecorder
     @ObservedObject public var database: AirportDatabase
     
+    @State private var showTranscriptionInspector: Bool = false
+    
     public var body: some View {
         let player = dualRadio.activePlayer
         let feed = player.currentFeed
@@ -247,10 +249,19 @@ public struct PlayerHeaderView: View {
                     }
                 }
             }
+            
+            // Sub-radio Real-time Transcription Bar
+            Divider()
+            LiveTranscriptionBarView(dualRadio: dualRadio) {
+                showTranscriptionInspector = true
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $showTranscriptionInspector) {
+            TranscriptionInspectorView()
+        }
     }
     
     private func statusColor(_ status: StreamStatus) -> Color {

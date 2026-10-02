@@ -9,11 +9,15 @@ let package = Package(
     products: [
         .executable(name: "LiveATC", targets: ["LiveATC"])
     ],
-    dependencies: [],
+    dependencies: [
+        .package(url: "https://github.com/argmaxinc/argmax-oss-swift.git", from: "0.18.0")
+    ],
     targets: [
         .executableTarget(
             name: "LiveATC",
-            dependencies: [],
+            dependencies: [
+                .product(name: "WhisperKit", package: "argmax-oss-swift")
+            ],
             path: "Sources/LiveATC",
             resources: [
                 .process("Resources")

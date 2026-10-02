@@ -37,6 +37,7 @@ final class LiveAudioQueuePlayer: NSObject, URLSessionDataDelegate, @unchecked S
     var onStreamReady: (@Sendable () -> Void)?
     var onError: (@Sendable (String) -> Void)?
     var onMetadata: (@Sendable (String) -> Void)?
+    var onAudioSamples: (@Sendable ([Float], Double, Int) -> Void)?
     
     func start(url: URL, volume: Float, pan: Float) {
         stop()
@@ -147,6 +148,12 @@ final class LiveAudioQueuePlayer: NSObject, URLSessionDataDelegate, @unchecked S
                         _ = memcpy(buf.pointee.mAudioData, raw.baseAddress!, Int(byteCount))
                     }
                     AudioQueueEnqueueBuffer(q, buf, 0, nil)
+                    
+                    let sampleCount = Int(ioPackets) * ch
+                    if sampleCount > 0 && sampleCount <= outBuf.count {
+                        let samplesSlice = Array(outBuf[0..<sampleCount])
+                        engine.onAudioSamples?(samplesSlice, engine.sampleRate, ch)
+                    }
                     
                     // Jitter Buffer: buffer at least ~300ms (12 packets) before starting playback
                     engine.bufferedPackets += numberPackets
@@ -356,12 +363,23 @@ public class AudioStreamPlayer: ObservableObject {
     @Published public private(set) var connectionRetries: Int = 0
     
     private let engine = LiveAudioQueuePlayer()
+    private let transcriptionCapturer: AudioTranscriptionCapturer
     private var visualizerTimer: Timer?
     private var elapsedTimer: Timer?
     private var reconnectWorkItem: DispatchWorkItem?
     
     public init(channel: RadioChannel) {
         self.channel = channel
+        self.transcriptionCapturer = AudioTranscriptionCapturer(channel: channel)
+        
+        self.transcriptionCapturer.onSegmentReady = { segment in
+            TranscriptionService.shared.enqueueSpeechSegment(segment)
+        }
+        
+        let capturer = self.transcriptionCapturer
+        engine.onAudioSamples = { [weak capturer] samples, sampleRate, channels in
+            capturer?.processAudio(samples: samples, sampleRate: sampleRate, channels: channels)
+        }
         
         engine.onStreamReady = { [weak self] in
             Task { @MainActor [weak self] in
@@ -395,6 +413,7 @@ public class AudioStreamPlayer: ObservableObject {
         self.connectionRetries = 0
         self.elapsedPlaybackTime = 0
         self.streamMetadata = nil
+        self.transcriptionCapturer.setStation(feed: feed, airport: airport)
         
         guard let url = URL(string: feed.streamUrl) else {
             self.status = .error("Invalid stream URL")
@@ -417,6 +436,7 @@ public class AudioStreamPlayer: ObservableObject {
         self.connectionRetries = 0
         self.elapsedPlaybackTime = 0
         self.streamMetadata = nil
+        self.transcriptionCapturer.setStation(feed: feed, airport: airport)
     }
     
     public func pause() {
@@ -432,6 +452,7 @@ public class AudioStreamPlayer: ObservableObject {
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
         
+        transcriptionCapturer.reset()
         engine.stop()
         
         status = .stopped
@@ -443,6 +464,8 @@ public class AudioStreamPlayer: ObservableObject {
     
     public func clear() {
         stop()
+        transcriptionCapturer.clearStation()
+        transcriptionCapturer.reset()
         self.currentFeed = nil
         self.currentAirport = nil
         self.streamMetadata = nil

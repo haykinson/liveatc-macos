@@ -130,7 +130,7 @@ public enum StreamStatus: Equatable, Sendable {
     }
 }
 
-public enum RadioChannel: String, CaseIterable, Identifiable, Sendable {
+public enum RadioChannel: String, CaseIterable, Identifiable, Codable, Sendable {
     case comm1 = "COMM 1"
     case comm2 = "COMM 2"
     

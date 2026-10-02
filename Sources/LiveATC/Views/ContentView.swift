@@ -6,6 +6,7 @@ public enum NavigationSection: String, CaseIterable, Identifiable {
     case recents = "Recent Feeds"
     case dualComm = "Dual Radio Monitor"
     case recordings = "Recordings"
+    case transcripts = "Live Transcripts"
     
     public var id: String { rawValue }
     
@@ -16,6 +17,7 @@ public enum NavigationSection: String, CaseIterable, Identifiable {
         case .recents: return "clock.fill"
         case .dualComm: return "slider.horizontal.2.square"
         case .recordings: return "recordingtape"
+        case .transcripts: return "waveform.badge.magnifyingglass"
         }
     }
 }
@@ -147,6 +149,13 @@ public struct ContentView: View {
                         }
                     }
                 }
+                
+                NavigationLink(value: NavigationSection.transcripts) {
+                    HStack {
+                        Label(NavigationSection.transcripts.rawValue, systemImage: NavigationSection.transcripts.iconName)
+                        Spacer()
+                    }
+                }
             }
         }
         .listStyle(.sidebar)
@@ -167,6 +176,8 @@ public struct ContentView: View {
             DualCommPanelView(dualRadio: dualRadio, database: database)
         case .recordings:
             RecordingsListView(recorder: recorder)
+        case .transcripts:
+            TranscriptionInspectorView()
         }
     }
     
