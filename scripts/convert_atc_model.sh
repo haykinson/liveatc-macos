@@ -21,12 +21,14 @@ if command -v uv >/dev/null 2>&1; then
     uv venv --python 3.10 "$VENV_DIR"
     source "$VENV_DIR/bin/activate"
     uv pip install --upgrade pip
+    uv pip install "scipy==1.14.1" "scikit-learn<=1.5.1"
     uv pip install git+https://github.com/argmaxinc/whisperkittools.git
 else
     echo "-> Using system python3 virtualenv..."
     python3 -m venv "$VENV_DIR"
     source "$VENV_DIR/bin/activate"
     pip install --upgrade pip
+    pip install "scipy==1.14.1" "scikit-learn<=1.5.1"
     pip install git+https://github.com/argmaxinc/whisperkittools.git
 fi
 
