@@ -6,8 +6,12 @@ struct LiveATCApp: App {
     @StateObject private var database = AirportDatabase()
     @StateObject private var recorder = StreamRecorder()
     
+    init() {
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
+    
     var body: some Scene {
-        WindowGroup {
+        Window("LiveATC", id: "mainWindow") {
             ContentView(
                 dualRadio: dualRadio,
                 database: database,
@@ -17,6 +21,7 @@ struct LiveATCApp: App {
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(replacing: .newItem) { }
             CommandMenu("Radio") {
                 Button("Toggle Play / Pause") {
                     dualRadio.toggleActivePlayPause()
