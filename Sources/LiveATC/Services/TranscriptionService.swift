@@ -29,6 +29,7 @@ public struct SpeechSegment: Sendable {
 }
 
 public enum TranscriptionModelOption: String, CaseIterable, Identifiable, Codable, Sendable {
+    case atc = "haykinson/whisper-large-v3-atc-coreml"
     case turbo = "openai_whisper-large-v3-v20240930_turbo_632MB"
     case base = "openai_whisper-base.en"
     case custom = "custom"
@@ -37,17 +38,19 @@ public enum TranscriptionModelOption: String, CaseIterable, Identifiable, Codabl
     
     public var displayName: String {
         switch self {
-        case .turbo: return "Whisper Large v3 Turbo (High Accuracy)"
-        case .base: return "Whisper Base EN (Fast & Light)"
-        case .custom: return "Custom ATC Model (CoreML Folder)"
+        case .atc: return "ATC Fine-Tuned (Recommended)"
+        case .turbo: return "Whisper Turbo"
+        case .base: return "Whisper Base"
+        case .custom: return "Custom Folder"
         }
     }
     
     public var descriptionText: String {
         switch self {
-        case .turbo: return "Optimal for aviation ATC. Runs directly on Apple Neural Engine (ANE)."
+        case .atc: return "Fine-tuned specifically for ATC radio phraseology (haykinson/whisper-large-v3-atc-coreml)."
+        case .turbo: return "Standard OpenAI Whisper Turbo model for Apple Neural Engine."
         case .base: return "Fast ~140MB download. Lower resource usage for older Macs."
-        case .custom: return "Load local CoreML model folder (e.g. converted jacktol/whisper-large-v3-finetuned-for-ATC)."
+        case .custom: return "Load local CoreML model directory."
         }
     }
 }
@@ -107,6 +110,28 @@ private final class WhisperWorker: @unchecked Sendable {
             folderURL = URL(fileURLWithPath: customPath)
             guard FileManager.default.fileExists(atPath: folderURL.path) else {
                 throw NSError(domain: "TranscriptionService", code: -2, userInfo: [NSLocalizedDescriptionKey: "Custom model directory does not exist at: \(customPath)"])
+            }
+        } else if option == .atc {
+            // Check local converted directory first for instant zero-download loading
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let localSubfolder = home.appendingPathComponent("Models/whisper-large-v3-atc-coreml/jacktol_whisper-large-v3-finetuned-for-ATC")
+            let localTopLevel = home.appendingPathComponent("Models/whisper-large-v3-atc-coreml")
+            
+            if FileManager.default.fileExists(atPath: localSubfolder.appendingPathComponent("TextDecoder.mlmodelc").path) {
+                NSLog("[Transcription] Using local converted ATC model at: %@", localSubfolder.path)
+                folderURL = localSubfolder
+            } else if FileManager.default.fileExists(atPath: localTopLevel.appendingPathComponent("TextDecoder.mlmodelc").path) {
+                NSLog("[Transcription] Using local converted ATC model at: %@", localTopLevel.path)
+                folderURL = localTopLevel
+            } else {
+                NSLog("[Transcription] Downloading ATC model from Hugging Face: %@", option.rawValue)
+                folderURL = try await WhisperKit.download(
+                    variant: "jacktol_whisper-large-v3-finetuned-for-ATC",
+                    from: "haykinson/whisper-large-v3-atc-coreml",
+                    progressCallback: { progress in
+                        onProgress(progress.fractionCompleted)
+                    }
+                )
             }
         } else {
             NSLog("[Transcription] Ensuring model is available: %@", option.rawValue)
@@ -283,11 +308,17 @@ public class TranscriptionService: ObservableObject {
     
     private init() {
         let storedEnabled = UserDefaults.standard.object(forKey: "liveatc_transcription_enabled") as? Bool ?? true
-        let storedModelRaw = UserDefaults.standard.string(forKey: "liveatc_transcription_model") ?? TranscriptionModelOption.turbo.rawValue
+        let storedModelRaw = UserDefaults.standard.string(forKey: "liveatc_transcription_model")
         let storedCustom = UserDefaults.standard.string(forKey: "liveatc_transcription_custom_path") ?? ""
         
         self.isEnabled = storedEnabled
-        self.selectedModel = TranscriptionModelOption(rawValue: storedModelRaw) ?? .turbo
+        // Upgrade previous default (.turbo) or fresh launches to .atc
+        if let raw = storedModelRaw, let opt = TranscriptionModelOption(rawValue: raw), opt != .turbo {
+            self.selectedModel = opt
+        } else {
+            self.selectedModel = .atc
+            UserDefaults.standard.set(TranscriptionModelOption.atc.rawValue, forKey: "liveatc_transcription_model")
+        }
         self.customModelPath = storedCustom
         
         if storedEnabled {
