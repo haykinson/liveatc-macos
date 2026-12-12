@@ -269,6 +269,7 @@ public struct PlayerHeaderView: View {
         case .stopped: return .gray
         case .connecting: return .yellow
         case .buffering: return .orange
+        case .reconnecting: return .orange
         case .playing: return .green
         case .error: return .red
         }

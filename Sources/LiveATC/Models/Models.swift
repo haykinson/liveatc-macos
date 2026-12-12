@@ -110,6 +110,7 @@ public enum StreamStatus: Equatable, Sendable {
     case connecting
     case buffering
     case playing
+    case reconnecting(String)
     case error(String)
     
     public var displayText: String {
@@ -118,13 +119,14 @@ public enum StreamStatus: Equatable, Sendable {
         case .connecting: return "CONNECTING..."
         case .buffering: return "BUFFERING..."
         case .playing: return "LIVE"
+        case .reconnecting(let why): return "\(why.uppercased())… RETRYING"
         case .error(let msg): return "ERR: \(msg)"
         }
     }
     
     public var isStreaming: Bool {
         switch self {
-        case .connecting, .buffering, .playing: return true
+        case .connecting, .buffering, .playing, .reconnecting: return true
         default: return false
         }
     }
