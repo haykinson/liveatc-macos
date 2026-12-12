@@ -2,8 +2,8 @@
 # Convert jacktol/whisper-large-v3-finetuned-for-ATC to Apple CoreML format for LiveATC
 set -e
 
-MODEL_NAME="jacktol/whisper-large-v3-finetuned-for-ATC"
-DEFAULT_OUTPUT="$HOME/Models/whisper-large-v3-atc-coreml"
+MODEL_NAME="${MODEL_NAME:-jacktol/whisper-large-v3-finetuned-for-ATC}"
+DEFAULT_OUTPUT="${DEFAULT_OUTPUT:-$HOME/Models/whisper-large-v3-atc-coreml}"
 OUTPUT_DIR="${1:-$DEFAULT_OUTPUT}"
 
 echo "======================================================================"

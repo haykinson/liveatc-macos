@@ -1,7 +1,10 @@
 | set | engine | utts | WER | sub/del/ins | numbers right | callsigns right | empty outputs | RTF |
 |---|---|---:|---:|---|---:|---:|---:|---:|
 | atcasr | hf-jacktol-medium.en-atc | 813 | 4.7% | 256/55/87 | 96.8% | 89.8% | 0 | 0.220 |
+| atcasr | app-whisperkit-medium-atc-wct0 | 813 | 5.0% | 257/73/94 | 96.4% | 90.0% | 3 | 0.234 |
 | atcasr | parakeet-v3-atc-qenneth | 813 | 5.8% | 300/99/97 | 94.7% | 86.4% | 1 | 0.124 |
+| atcasr | app-whisperkit-medium-atc | 813 | 6.6% | 244/230/86 | 94.3% | 89.4% | 74 | 0.226 |
+| atcasr | app-whisperkit-atc-wct0 | 813 | 6.7% | 353/116/100 | 94.7% | 86.8% | 1 | 0.639 |
 | atcasr | app-whisperkit-atc | 813 | 8.3% | 335/272/96 | 92.8% | 86.2% | 73 | 0.626 |
 | atcasr | app-whisperkit-turbo | 813 | 45.5% | 2376/897/608 | 66.7% | 16.5% | 90 | 0.159 |
 | atcasr | mlx-whisper-turbo | 813 | 45.8% | 2222/485/1199 | 73.2% | 20.6% | 2 | 0.306 |
@@ -14,6 +17,9 @@
 | atcasr | app-whisperkit-base | 813 | 78.3% | 3343/1626/1705 | 36.5% | 2.4% | 139 | 0.053 |
 | atcasr | moonshine-base | 813 | 176.6% | 3924/820/10302 | 43.5% | 4.5% | 69 | 0.139 |
 | atcasr_mp3 | hf-jacktol-medium.en-atc | 813 | 5.9% | 318/87/100 | 95.7% | 87.2% | 0 | 0.220 |
+| atcasr_mp3 | app-whisperkit-medium-atc-wct0 | 813 | 6.0% | 323/89/101 | 95.4% | 87.6% | 1 | 0.237 |
+| atcasr_mp3 | app-whisperkit-medium-atc | 813 | 7.5% | 309/237/93 | 93.6% | 87.2% | 71 | 0.227 |
+| atcasr_mp3 | app-whisperkit-atc-wct0 | 813 | 8.2% | 446/148/104 | 93.2% | 83.3% | 2 | 0.650 |
 | atcasr_mp3 | app-whisperkit-atc | 813 | 9.6% | 423/295/96 | 91.7% | 82.9% | 71 | 0.676 |
 | atcasr_mp3 | parakeet-v3-atc-qenneth | 813 | 10.7% | 421/402/89 | 89.4% | 80.4% | 12 | 0.120 |
 | atcasr_mp3 | mlx-whisper-turbo | 813 | 48.3% | 2484/688/946 | 67.9% | 14.9% | 1 | 0.294 |
