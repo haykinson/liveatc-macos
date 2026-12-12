@@ -3,6 +3,7 @@ import AppKit
 
 public struct TranscriptionInspectorView: View {
     @ObservedObject private var transcription = TranscriptionService.shared
+    @ObservedObject private var transmissionPlayer = TransmissionPlayer.shared
     @Environment(\.dismiss) private var dismiss
     
     @State private var selectedFilter: TranscriptFilter = .all
@@ -70,6 +71,7 @@ public struct TranscriptionInspectorView: View {
         }
         .frame(minWidth: 540, minHeight: 480)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onDisappear { transmissionPlayer.stop() }
     }
     
     // MARK: - Header Bar
@@ -318,6 +320,18 @@ public struct TranscriptionInspectorView: View {
             
             // Who is talking + decoded text
             HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if entry.hasAudio {
+                    let playing = transmissionPlayer.playingID == entry.id
+                    Button {
+                        transmissionPlayer.toggle(entry.id)
+                    } label: {
+                        Image(systemName: playing ? "stop.circle.fill" : "play.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(playing ? Color.orange : accentColor)
+                    }
+                    .buttonStyle(.plain)
+                    .help(playing ? "Stop" : "Play this transmission")
+                }
                 SpeakerChipView(entry: entry, fontSize: 11)
                     .fixedSize()
                 Text(entry.text)

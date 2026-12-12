@@ -182,11 +182,12 @@ enum BenchmarkRunner {
     ///   LiveATC --benchmark --replay feed.wav --airport KJFK --out conversation.txt
     private static func replay(path: String, args: [String]) async -> Int32 {
         guard let outPath = arg("--out", args) else {
-            log("usage: LiveATC --benchmark --replay feed16k.wav --out out.txt [--airport ICAO] [--no-asr]")
+            log("usage: LiveATC --benchmark --replay feed.wav --out out.txt [--airport ICAO] [--no-asr] [--save-audio DIR]")
             return 2
         }
         do {
-            let samples = try loadWav16k(path)
+            // Fed at the file's own rate, as the player would (LiveATC feeds are 8-22 kHz).
+            let (samples, rate) = try loadWav(path)
             let icao = arg("--airport", args)?.uppercased()
             let airport = icao.flatMap { AirportCatalog.byIcao[$0] }
             let feed = ATCFeed(name: "replay", mount: URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
@@ -194,7 +195,7 @@ enum BenchmarkRunner {
             capturer.setStation(feed: feed, airport: airport)
             let base = Date(timeIntervalSince1970: 0)
             nonisolated(unsafe) var fed = 0
-            capturer.clock = { base.addingTimeInterval(Double(fed) / 16000) }
+            capturer.clock = { base.addingTimeInterval(Double(fed) / rate) }
             nonisolated(unsafe) var segments: [SpeechSegment] = []
             capturer.onSegmentReady = { segments.append($0) }
             let burst = 24000
@@ -202,11 +203,25 @@ enum BenchmarkRunner {
             while pos < samples.count {
                 let end = min(samples.count, pos + burst)
                 fed = end
-                capturer.processAudio(samples: Array(samples[pos..<end]), sampleRate: 16000, channels: 1)
+                capturer.processAudio(samples: Array(samples[pos..<end]), sampleRate: rate, channels: 1)
                 pos = end
             }
             capturer.flushAndReset()
-            log("[replay] \(segments.count) transmissions from \(String(format: "%.0f", Double(samples.count) / 16000)) s of audio")
+            log("[replay] \(segments.count) transmissions from \(String(format: "%.0f", Double(samples.count) / rate)) s of audio")
+            // --save-audio <dir>: write each transmission's replay audio, as the scrollback keeps it.
+            if let dir = arg("--save-audio", args) {
+                try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                for seg in segments {
+                    let name = String(format: "%07.2f.wav", seg.timestamp.timeIntervalSince(base))
+                    let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: seg.playbackRate, channels: 1, interleaved: false)!
+                    let file = try AVAudioFile(forWriting: URL(fileURLWithPath: dir).appendingPathComponent(name), settings: fmt.settings)
+                    let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(seg.playbackAudio.count))!
+                    buf.frameLength = buf.frameCapacity
+                    for (i, s) in seg.playbackAudio.enumerated() { buf.floatChannelData![0][i] = s }
+                    try file.write(from: buf)
+                    if #available(macOS 15, *) { file.close() } // flush the last partial block now
+                }
+            }
 
             // --reuse <earlier replay output>: take the text from there (tuning the labeler
             // without running Whisper again); matched by start time.
@@ -255,6 +270,15 @@ enum BenchmarkRunner {
         guard status == .authorized else {
             throw NSError(domain: "Benchmark", code: 4, userInfo: [NSLocalizedDescriptionKey: "Speech recognition not authorized (\(status.rawValue))"])
         }
+    }
+
+    static func loadWav(_ path: String) throws -> ([Float], Double) {
+        let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+        let format = file.processingFormat
+        guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)) else { return ([], format.sampleRate) }
+        try file.read(into: buf)
+        guard let ch = buf.floatChannelData else { return ([], format.sampleRate) }
+        return (Array(UnsafeBufferPointer(start: ch[0], count: Int(buf.frameLength))), format.sampleRate)
     }
 
     static func loadWav16k(_ path: String) throws -> [Float] {

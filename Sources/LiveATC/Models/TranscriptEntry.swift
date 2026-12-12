@@ -15,6 +15,8 @@ public struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
     public var speaker: SpeakerRole?
     /// Callsign heard in the transmission: the aircraft addressed (controller) or speaking (pilot).
     public var callsign: String?
+    /// The transmission's audio was saved (TransmissionAudioStore) and can be replayed.
+    public var hasAudio: Bool
     
     public init(
         id: UUID = UUID(),
@@ -28,7 +30,8 @@ public struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
         duration: TimeInterval = 0,
         isStreaming: Bool = false,
         speaker: SpeakerRole? = nil,
-        callsign: String? = nil
+        callsign: String? = nil,
+        hasAudio: Bool = false
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -42,6 +45,7 @@ public struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
         self.isStreaming = isStreaming
         self.speaker = speaker
         self.callsign = callsign
+        self.hasAudio = hasAudio
     }
     
     /// Short label for who is talking: "ATC", "ATC → JetBlue 162", "JetBlue 162", "Pilot".

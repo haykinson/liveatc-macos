@@ -66,6 +66,18 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
     private var activeFeed: ATCFeed?
     private var activeAirport: Airport?
 
+    // Source-rate copy of the audio, so each transmission can be saved for replay at the
+    // stream's own quality (usually 22.05 kHz) rather than the 16 kHz Whisper copy.
+    // The linear resampler keeps its phase across chunks, so 16 kHz sample n lines up with
+    // source sample n * srcRate / 16000 (both counted since the last reset).
+    private var srcRate: Double = 0
+    private var srcHistory: [Float] = []
+    private var srcHistoryStart = 0 // absolute source index of srcHistory[0]
+    private var srcTotal = 0 // source samples received
+    private var outTotal = 0 // 16 kHz samples produced (including `pending`)
+    private var segmentStartOut = 0 // absolute 16 kHz index of segment[0]
+    private static let srcHistoryKeep: TimeInterval = 20 // longer than any segment plus its pre-roll and hang
+
     public init(channel: RadioChannel) {
         self.channel = channel
     }
@@ -112,25 +124,45 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         }
         let airport = activeAirport
 
-        // 2. Resample to 16 kHz and cut into 20 ms frames
-        pending.append(contentsOf: resample(mono: mono, from: sampleRate))
+        // A new stream format restarts the sample bookkeeping (and drops a half-captured
+        // transmission, which can't be lined up across the change).
+        if sampleRate != srcRate {
+            if srcRate != 0 { resetLocked() }
+            srcRate = sampleRate
+        }
+
+        // 2. Keep the source-rate audio, resample to 16 kHz and cut into 20 ms frames
+        srcHistory.append(contentsOf: mono)
+        srcTotal += mono.count
+        let resampled = resample(mono: mono, from: sampleRate)
+        outTotal += resampled.count
+        pending.append(contentsOf: resampled)
+        let pendingStart = outTotal - pending.count
         let frameCount = pending.count / Self.frameSize
         for k in 0..<frameCount {
             let frame = Array(pending[(k * Self.frameSize)..<((k + 1) * Self.frameSize)])
             // Wall-clock time of this frame, assuming the chunk ends "now".
             let frameTime = now.addingTimeInterval(-Double(frameCount - k) * Self.frameSeconds)
-            if let seg = processFrame(frame, at: frameTime, feed: feed, airport: airport) {
+            if let seg = processFrame(frame, at: frameTime, index: pendingStart + k * Self.frameSize, feed: feed, airport: airport) {
                 emitted.append(seg)
             }
         }
         pending.removeFirst(frameCount * Self.frameSize)
+
+        let keep = Int(Self.srcHistoryKeep * sampleRate)
+        if srcHistory.count > keep + keep / 2 {
+            let drop = srcHistory.count - keep
+            srcHistory.removeFirst(drop)
+            srcHistoryStart += drop
+        }
         os_unfair_lock_unlock(&lock)
 
         for seg in emitted { onSegmentReady?(seg) }
     }
 
     /// Runs one 20 ms frame through the segmenter. Caller holds the lock.
-    private func processFrame(_ frame: [Float], at time: Date, feed: ATCFeed, airport: Airport?) -> SpeechSegment? {
+    /// `index` is the frame's first sample, counted in 16 kHz samples since the last reset.
+    private func processFrame(_ frame: [Float], at time: Date, index: Int, feed: ATCFeed, airport: Airport?) -> SpeechSegment? {
         var sumSq: Float = 0
         var peak: Float = 0
         for s in frame {
@@ -154,6 +186,7 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
             if isVoice {
                 isCapturing = true
                 segmentStartTime = time.addingTimeInterval(-Double(preRoll.count) * Self.frameSeconds)
+                segmentStartOut = index - preRoll.count * Self.frameSize
                 segment.removeAll(keepingCapacity: true)
                 segmentFrameDb.removeAll(keepingCapacity: true)
                 for f in preRoll { append(f) }
@@ -189,6 +222,7 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
             // The transmission continues: keep capturing into a new segment.
             isCapturing = true
             segmentStartTime = time
+            segmentStartOut = index + Self.frameSize
             return seg
         }
         return nil
@@ -221,8 +255,11 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         // distance make each station's level fairly stable; SpeakerLabeler uses it).
         let open = segmentFrameDb.prefix(keepFrames).filter { $0 > -65 }.sorted()
         let level = open.isEmpty ? -90 : open[open.count / 2]
+        let source = sourceAudio(from: segmentStartOut, count: audio.count)
         return SpeechSegment(
             audio: audio,
+            playbackAudio: source ?? audio,
+            playbackRate: source == nil ? Self.sampleRate : srcRate,
             channel: channel,
             feed: feed,
             airport: airport,
@@ -231,6 +268,17 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
             levelDb: level,
             boundary: endedBy
         )
+    }
+
+    /// The source-rate samples behind 16 kHz samples [start, start + count), or nil if
+    /// they're no longer (or not fully) in the history.
+    private func sourceAudio(from start: Int, count: Int) -> [Float]? {
+        guard srcRate > 0, count > 0 else { return nil }
+        let ratio = srcRate / Self.sampleRate
+        let lo = Int((Double(start) * ratio).rounded()) - srcHistoryStart
+        let hi = min(Int((Double(start + count) * ratio).rounded()), srcTotal) - srcHistoryStart
+        guard lo >= 0, hi > lo, hi <= srcHistory.count else { return nil }
+        return Array(srcHistory[lo..<hi])
     }
 
     private func hasSpeechContent(_ audio: [Float]) -> Bool {
@@ -262,6 +310,12 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
     /// Reset internal state when stream stops or tunes
     public func reset() {
         os_unfair_lock_lock(&lock)
+        resetLocked()
+        srcRate = 0
+        os_unfair_lock_unlock(&lock)
+    }
+
+    private func resetLocked() {
         isCapturing = false
         segment.removeAll(keepingCapacity: true)
         segmentFrameDb.removeAll(keepingCapacity: true)
@@ -273,7 +327,11 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         idleClosedFrames = 0
         resampleFraction = 0.0
         noiseFloorRms = 0.008
-        os_unfair_lock_unlock(&lock)
+        srcHistory.removeAll(keepingCapacity: true)
+        srcHistoryStart = 0
+        srcTotal = 0
+        outTotal = 0
+        segmentStartOut = 0
     }
 
     // MARK: - Linear Resampler to 16,000 Hz

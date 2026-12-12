@@ -5,7 +5,11 @@ import AVFoundation
 import os
 
 public struct SpeechSegment: Sendable {
+    /// 16 kHz mono, for Whisper.
     public let audio: [Float]
+    /// The same transmission at the stream's own sample rate (mono), saved for replay.
+    public let playbackAudio: [Float]
+    public let playbackRate: Double
     public let channel: RadioChannel
     public let feed: ATCFeed
     public let airport: Airport?
@@ -23,6 +27,8 @@ public struct SpeechSegment: Sendable {
 
     public init(
         audio: [Float],
+        playbackAudio: [Float]? = nil,
+        playbackRate: Double = 16000,
         channel: RadioChannel,
         feed: ATCFeed,
         airport: Airport?,
@@ -32,6 +38,8 @@ public struct SpeechSegment: Sendable {
         boundary: Boundary = .silence
     ) {
         self.audio = audio
+        self.playbackAudio = playbackAudio ?? audio
+        self.playbackRate = playbackAudio == nil ? 16000 : playbackRate
         self.channel = channel
         self.feed = feed
         self.airport = airport
@@ -391,7 +399,9 @@ public class TranscriptionService: ObservableObject {
     private func addFinalEntry(_ entry: TranscriptEntry) {
         recentEntries.insert(entry, at: 0)
         if recentEntries.count > maxHistoryCount {
-            recentEntries.removeLast(recentEntries.count - maxHistoryCount)
+            let evicted = recentEntries.suffix(recentEntries.count - maxHistoryCount)
+            TransmissionAudioStore.shared.delete(evicted.filter(\.hasAudio).map(\.id))
+            recentEntries.removeLast(evicted.count)
         }
     }
     
@@ -442,8 +452,12 @@ public class TranscriptionService: ObservableObject {
                             duration: segment.duration,
                             isStreaming: false,
                             speaker: label.role,
-                            callsign: label.callsign
+                            callsign: label.callsign,
+                            hasAudio: !segment.playbackAudio.isEmpty
                         )
+                        if entry.hasAudio {
+                            TransmissionAudioStore.shared.save(id: entry.id, samples: segment.playbackAudio, sampleRate: segment.playbackRate)
+                        }
                         
                         self.addFinalEntry(entry)
                         
@@ -462,6 +476,8 @@ public class TranscriptionService: ObservableObject {
     }
     
     public func clearHistory() {
+        TransmissionPlayer.shared.stop()
+        TransmissionAudioStore.shared.deleteAll()
         recentEntries.removeAll()
         latestEntryComm1 = nil
         latestEntryComm2 = nil
