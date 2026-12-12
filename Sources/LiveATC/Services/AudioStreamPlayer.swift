@@ -70,8 +70,15 @@ final class LiveAudioQueuePlayer: NSObject, URLSessionDataDelegate, @unchecked S
 
     private let tag: String
     private let workQueue: DispatchQueue
-    private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.default
+    private var session: URLSession?
+
+    /// A new ephemeral session per connection, so every connection uses HTTP/2.
+    /// LiveATC's servers advertise HTTP/3 (alt-svc), and a session that has seen that
+    /// header (or a shared/default one, which persists it across launches) switches to
+    /// QUIC, where the server stops sending audio after ~30 s. A fresh ephemeral
+    /// session has no alt-svc memory and stays on HTTP/2, which streams indefinitely.
+    private func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 86400 * 30
         config.waitsForConnectivity = false // fail fast; the owner retries and watches the network
@@ -81,7 +88,7 @@ final class LiveAudioQueuePlayer: NSObject, URLSessionDataDelegate, @unchecked S
         ops.maxConcurrentOperationCount = 1
         ops.underlyingQueue = workQueue
         return URLSession(configuration: config, delegate: self, delegateQueue: ops)
-    }()
+    }
 
     // workQueue state
     private var url: URL?
@@ -179,7 +186,9 @@ final class LiveAudioQueuePlayer: NSObject, URLSessionDataDelegate, @unchecked S
         connectionStart = Date()
         lastByteTime = connectionStart
         gotBytes = false
-        let t = session.dataTask(with: req)
+        let sess = makeSession()
+        session = sess
+        let t = sess.dataTask(with: req)
         task = t
         t.resume()
     }
@@ -187,6 +196,8 @@ final class LiveAudioQueuePlayer: NSObject, URLSessionDataDelegate, @unchecked S
     private func closeConnection() {
         task?.cancel()
         task = nil
+        session?.invalidateAndCancel()
+        session = nil
         pendingOverlap = nil
         if let s = audioFileStreamID {
             AudioFileStreamClose(s)
@@ -299,6 +310,11 @@ final class LiveAudioQueuePlayer: NSObject, URLSessionDataDelegate, @unchecked S
         } else {
             feed(data)
         }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        let protos = metrics.transactionMetrics.map { "\($0.request.url?.host ?? "?")=\($0.networkProtocolName ?? "?")" }
+        streamLog.notice("[\(self.tag, privacy: .public)] connection protocols: \(protos.joined(separator: " "), privacy: .public)")
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
