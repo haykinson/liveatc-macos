@@ -25,6 +25,28 @@ public struct LiveTranscriptionBarView: View {
         }
     }
     
+    private var isRadioPlaying: Bool {
+        dualRadio.comm1.status.isStreaming || dualRadio.comm2.status.isStreaming
+    }
+    
+    /// "Live" only when transcription is on, the model is loaded and a radio is playing.
+    private var isListening: Bool {
+        transcription.isEnabled && transcription.state.isAvailable && isRadioPlaying
+    }
+    
+    private var idleMessage: String {
+        guard transcription.isEnabled else { return "Transcription is currently turned off." }
+        switch transcription.state {
+        case .error(let msg): return "Transcription unavailable: \(msg)"
+        case .uninitialized, .loading: return "Loading ATC transcription model..."
+        case .downloading: return "Downloading ATC transcription model..."
+        default: break
+        }
+        let playing = [dualRadio.comm1, dualRadio.comm2].filter { $0.status.isStreaming }.map { $0.channel.rawValue }
+        if playing.isEmpty { return "Transcription ready. Play a feed to see transcripts." }
+        return "Listening on \(playing.joined(separator: " & ")) for transmissions..."
+    }
+    
     public var body: some View {
         HStack(spacing: 10) {
             // Live / State Badge
@@ -51,11 +73,11 @@ public struct LiveTranscriptionBarView: View {
                         .foregroundStyle(.yellow)
                 } else {
                     Circle()
-                        .fill(transcription.isEnabled ? Color.green : Color.gray)
+                        .fill(isListening ? Color.green : Color.gray)
                         .frame(width: 6, height: 6)
                     Text("LIVE ATC")
                         .font(.system(size: 9, weight: .black, design: .monospaced))
-                        .foregroundStyle(transcription.isEnabled ? .green : .secondary)
+                        .foregroundStyle(isListening ? .green : .secondary)
                 }
             }
             .padding(.horizontal, 6)
@@ -94,7 +116,7 @@ public struct LiveTranscriptionBarView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .clipped()
             } else {
-                Text(transcription.isEnabled ? "Monitoring airband audio for transmissions..." : "Transcription is currently turned off.")
+                Text(idleMessage)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
