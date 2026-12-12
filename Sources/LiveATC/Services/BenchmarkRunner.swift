@@ -52,7 +52,7 @@ enum BenchmarkRunner {
         guard let engine = arg("--engine", args),
               let manifestPath = arg("--manifest", args),
               let outPath = arg("--out", args) else {
-            log("usage: LiveATC --benchmark --engine <apple|apple-nocontext|apple-ondevice|speechtranscriber|dictation|whisperkit> --manifest m.jsonl --out o.jsonl [--model atc|turbo|base|/path] [--limit N]")
+            log("usage: LiveATC --benchmark --engine <apple|apple-nocontext|apple-ondevice|speechtranscriber|dictation|whisperkit> --manifest m.jsonl --out o.jsonl [--model atc|turbo|base|/path] [--no-speech-threshold <v|off>] [--window-clip-time <s>] [--limit N]")
             return 2
         }
         let limit = Int(arg("--limit", args) ?? "0") ?? 0
@@ -145,6 +145,15 @@ enum BenchmarkRunner {
             default: option = .custom; customPath = model
             }
             let worker = WhisperWorker()
+            // --no-speech-threshold <value|off>: benchmark-only decode override
+            if let v = arg("--no-speech-threshold", args) {
+                worker.noSpeechThresholdOverride = (v == "off" || v == "none") ? .some(nil) : .some(Float(v))
+                log("[bench] noSpeechThreshold override: \(v)")
+            }
+            if let v = arg("--window-clip-time", args), let f = Float(v) {
+                worker.windowClipTimeOverride = f
+                log("[bench] windowClipTime override: \(f)")
+            }
             try await worker.initializeModel(option: option, customPath: customPath, onProgress: { _ in })
             // warm-up so the first clip's timing is not dominated by model compilation
             _ = try? await worker.transcribe(audio: [Float](repeating: 0.01, count: 16000))

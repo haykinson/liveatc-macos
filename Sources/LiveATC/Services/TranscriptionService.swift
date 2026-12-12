@@ -105,6 +105,12 @@ public enum TranscriptionServiceState: Equatable, Sendable {
 final class WhisperWorker: @unchecked Sendable {
     private var whisperKit: WhisperKit?
     private var currentModelIdentifier: String?
+    /// Benchmark-only override (set by BenchmarkRunner); the app never sets it,
+    /// so live behaviour keeps noSpeechThreshold = 0.75. `.some(nil)` disables the check.
+    var noSpeechThresholdOverride: Float??
+    /// Benchmark-only override of WhisperKit's windowClipTime (default 1.0 s, which
+    /// makes WhisperKit skip any segment shorter than 1 s).
+    var windowClipTimeOverride: Float?
     
     func initializeModel(
         option: TranscriptionModelOption,
@@ -224,6 +230,8 @@ final class WhisperWorker: @unchecked Sendable {
         )
         decodeOptions.firstTokenLogProbThreshold = nil // prevent false rejection on airband distortion
         decodeOptions.noSpeechThreshold = 0.75
+        if let override = noSpeechThresholdOverride { decodeOptions.noSpeechThreshold = override }
+        if let override = windowClipTimeOverride { decodeOptions.windowClipTime = override }
         
         let startTime = CFAbsoluteTimeGetCurrent()
         let results = try await kit.transcribe(audioArray: normalizedAudio, decodeOptions: decodeOptions)
