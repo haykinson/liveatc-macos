@@ -52,7 +52,7 @@ enum BenchmarkRunner {
         guard let engine = arg("--engine", args),
               let manifestPath = arg("--manifest", args),
               let outPath = arg("--out", args) else {
-            log("usage: LiveATC --benchmark --engine <apple|apple-nocontext|apple-ondevice|speechtranscriber|dictation|whisperkit> --manifest m.jsonl --out o.jsonl [--model atc|turbo|base|/path] [--no-speech-threshold <v|off>] [--window-clip-time <s>] [--limit N]")
+            log("usage: LiveATC --benchmark --engine <apple|apple-nocontext|apple-ondevice|speechtranscriber|dictation|whisperkit> --manifest m.jsonl --out o.jsonl [--model medium|atc|turbo|base|/path] [--no-speech-threshold <v|off>] [--window-clip-time <s>] [--limit N]")
             return 2
         }
         let limit = Int(arg("--limit", args) ?? "0") ?? 0
@@ -135,10 +135,11 @@ enum BenchmarkRunner {
             #endif
             throw NSError(domain: "Benchmark", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(name) needs macOS 26 and Xcode 26"])
         case "whisperkit":
-            let model = arg("--model", args) ?? "atc"
+            let model = arg("--model", args) ?? "medium"
             let option: TranscriptionModelOption
             var customPath = ""
             switch model {
+            case "medium", "atc-medium": option = .atcMedium
             case "atc": option = .atc
             case "turbo": option = .turbo
             case "base": option = .base

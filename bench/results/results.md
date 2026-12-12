@@ -17,6 +17,7 @@
 | atcasr | app-whisperkit-base | 813 | 78.3% | 3343/1626/1705 | 36.5% | 2.4% | 139 | 0.053 |
 | atcasr | moonshine-base | 813 | 176.6% | 3924/820/10302 | 43.5% | 4.5% | 69 | 0.139 |
 | atcasr_mp3 | hf-jacktol-medium.en-atc | 813 | 5.9% | 318/87/100 | 95.7% | 87.2% | 0 | 0.220 |
+| atcasr_mp3 | app-default-medium | 813 | 6.0% | 323/89/101 | 95.4% | 87.6% | 1 | 0.196 |
 | atcasr_mp3 | app-whisperkit-medium-atc-wct0 | 813 | 6.0% | 323/89/101 | 95.4% | 87.6% | 1 | 0.237 |
 | atcasr_mp3 | app-whisperkit-medium-atc | 813 | 7.5% | 309/237/93 | 93.6% | 87.2% | 71 | 0.227 |
 | atcasr_mp3 | app-whisperkit-atc-wct0 | 813 | 8.2% | 446/148/104 | 93.2% | 83.3% | 2 | 0.650 |

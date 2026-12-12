@@ -10,7 +10,7 @@ fi
 
 REPO_ID="$1"
 LOCAL_DIR="${2:-$HOME/Models/whisper-large-v3-atc-coreml}"
-MODEL_SOURCE="jacktol/whisper-large-v3-finetuned-for-ATC"
+MODEL_SOURCE="${MODEL_SOURCE:-jacktol/whisper-large-v3-finetuned-for-ATC}"
 
 echo "======================================================================"
 echo " LiveATC - CoreML Converter & Hugging Face Publisher"
@@ -42,10 +42,10 @@ fi
 
 # 2. Check Hugging Face Authentication
 echo "-> Checking Hugging Face authentication..."
-if ! huggingface-cli whoami >/dev/null 2>&1; then
+if ! hf auth whoami >/dev/null 2>&1; then
     echo "You are not logged in to Hugging Face."
     echo "Please log in with a write-permission token:"
-    huggingface-cli login
+    hf auth login
 fi
 
 # 3. Convert Model (if not already converted)
@@ -114,7 +114,7 @@ fi
 
 # 5. Upload to Hugging Face
 echo "-> Uploading CoreML model artifacts to Hugging Face: $REPO_ID..."
-huggingface-cli upload "$REPO_ID" "$LOCAL_DIR" . --repo-type model
+hf upload "$REPO_ID" "$LOCAL_DIR" . --repo-type model
 
 echo "======================================================================"
 echo " Upload Complete!"

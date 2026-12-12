@@ -32,6 +32,7 @@ public struct SpeechSegment: Sendable {
 
 public enum TranscriptionModelOption: String, CaseIterable, Identifiable, Codable, Sendable {
     case apple = "apple_speech_recognizer"
+    case atcMedium = "haykinson/whisper-medium.en-atc-coreml"
     case atc = "haykinson/whisper-large-v3-atc-coreml"
     case turbo = "openai_whisper-large-v3-v20240930_turbo_632MB"
     case base = "openai_whisper-base.en"
@@ -42,7 +43,8 @@ public enum TranscriptionModelOption: String, CaseIterable, Identifiable, Codabl
     public var shortName: String {
         switch self {
         case .apple: return "Apple Real-Time"
-        case .atc: return "ATC Whisper"
+        case .atcMedium: return "ATC Medium"
+        case .atc: return "ATC Large"
         case .turbo: return "Turbo"
         case .base: return "Base"
         case .custom: return "Custom"
@@ -52,17 +54,29 @@ public enum TranscriptionModelOption: String, CaseIterable, Identifiable, Codabl
     public var displayName: String {
         switch self {
         case .apple: return "Apple Real-Time (On-Device)"
-        case .atc: return "ATC Fine-Tuned Whisper (High Accuracy)"
+        case .atcMedium: return "ATC Fine-Tuned Whisper Medium (Recommended)"
+        case .atc: return "ATC Fine-Tuned Whisper Large v3"
         case .turbo: return "Whisper Turbo"
         case .base: return "Whisper Base"
         case .custom: return "Custom Folder"
         }
     }
     
+    /// ATC fine-tunes hosted as WhisperKit CoreML repos: local folder under ~/Models
+    /// (checked first) and the variant subfolder inside the Hugging Face repo.
+    var hostedATCModel: (localDir: String, variant: String)? {
+        switch self {
+        case .atcMedium: return ("whisper-medium.en-atc-coreml", "jacktol_whisper-medium.en-fine-tuned-for-ATC")
+        case .atc: return ("whisper-large-v3-atc-coreml", "jacktol_whisper-large-v3-finetuned-for-ATC")
+        default: return nil
+        }
+    }
+
     public var descriptionText: String {
         switch self {
         case .apple: return "Apple Neural Engine streaming recognizer. Word-by-word real-time transcription with sub-100ms latency."
-        case .atc: return "Fine-tuned specifically for ATC radio phraseology (haykinson/whisper-large-v3-atc-coreml)."
+        case .atcMedium: return "Fine-tuned for ATC radio phraseology. Most accurate and ~3x faster than Large in our benchmark (~1.4 GB, haykinson/whisper-medium.en-atc-coreml)."
+        case .atc: return "Fine-tuned for ATC radio phraseology. Larger and slower than Medium (~2.9 GB, haykinson/whisper-large-v3-atc-coreml)."
         case .turbo: return "Standard OpenAI Whisper Turbo model for Apple Neural Engine."
         case .base: return "Fast ~140MB download. Lower resource usage for older Macs."
         case .custom: return "Load local CoreML model directory."
@@ -134,11 +148,11 @@ final class WhisperWorker: @unchecked Sendable {
             guard FileManager.default.fileExists(atPath: folderURL.path) else {
                 throw NSError(domain: "TranscriptionService", code: -2, userInfo: [NSLocalizedDescriptionKey: "Custom model directory does not exist at: \(customPath)"])
             }
-        } else if option == .atc {
+        } else if let hosted = option.hostedATCModel {
             // Check local converted directory first for instant zero-download loading
             let home = FileManager.default.homeDirectoryForCurrentUser
-            let localSubfolder = home.appendingPathComponent("Models/whisper-large-v3-atc-coreml/jacktol_whisper-large-v3-finetuned-for-ATC")
-            let localTopLevel = home.appendingPathComponent("Models/whisper-large-v3-atc-coreml")
+            let localSubfolder = home.appendingPathComponent("Models/\(hosted.localDir)/\(hosted.variant)")
+            let localTopLevel = home.appendingPathComponent("Models/\(hosted.localDir)")
             
             if FileManager.default.fileExists(atPath: localSubfolder.appendingPathComponent("TextDecoder.mlmodelc").path) {
                 NSLog("[Transcription] Using local converted ATC model at: %@", localSubfolder.path)
@@ -149,8 +163,8 @@ final class WhisperWorker: @unchecked Sendable {
             } else {
                 NSLog("[Transcription] Downloading ATC model from Hugging Face: %@", option.rawValue)
                 folderURL = try await WhisperKit.download(
-                    variant: "jacktol_whisper-large-v3-finetuned-for-ATC",
-                    from: "haykinson/whisper-large-v3-atc-coreml",
+                    variant: hosted.variant,
+                    from: option.rawValue,
                     progressCallback: { progress in
                         onProgress(progress.fractionCompleted)
                     }
@@ -230,6 +244,9 @@ final class WhisperWorker: @unchecked Sendable {
         )
         decodeOptions.firstTokenLogProbThreshold = nil // prevent false rejection on airband distortion
         decodeOptions.noSpeechThreshold = 0.75
+        // WhisperKit's default windowClipTime (1 s) silently skips any segment shorter
+        // than 1 s, which drops short transmissions like "roger" or "three four zero".
+        decodeOptions.windowClipTime = 0
         if let override = noSpeechThresholdOverride { decodeOptions.noSpeechThreshold = override }
         if let override = windowClipTimeOverride { decodeOptions.windowClipTime = override }
         
@@ -526,13 +543,18 @@ public class TranscriptionService: ObservableObject {
         let storedCustom = UserDefaults.standard.string(forKey: "liveatc_transcription_custom_path") ?? ""
         
         self.isEnabled = storedEnabled
-        // Default to .apple for testing real-time on-device streaming
-        if let raw = storedModelRaw, let opt = TranscriptionModelOption(rawValue: raw), opt != .atc && opt != .turbo {
+        // Earlier builds forced every launch back to .apple (and saved that), so a
+        // stored "apple" from before this migration was not a real choice: move it
+        // to the default once. After that, the stored selection is respected.
+        let migrationKey = "liveatc_transcription_model_migrated_v2"
+        let migrated = UserDefaults.standard.bool(forKey: migrationKey)
+        if let raw = storedModelRaw, let opt = TranscriptionModelOption(rawValue: raw), migrated || opt != .apple {
             self.selectedModel = opt
         } else {
-            self.selectedModel = .apple
-            UserDefaults.standard.set(TranscriptionModelOption.apple.rawValue, forKey: "liveatc_transcription_model")
+            self.selectedModel = .atcMedium
+            UserDefaults.standard.set(TranscriptionModelOption.atcMedium.rawValue, forKey: "liveatc_transcription_model")
         }
+        UserDefaults.standard.set(true, forKey: migrationKey)
         self.customModelPath = storedCustom
         
         // Wire up Apple Speech real-time worker callbacks
@@ -568,6 +590,8 @@ public class TranscriptionService: ObservableObject {
     }
     
     public func startService() {
+        // Headless benchmark runs its own engine; don't load a second model alongside it.
+        if BenchmarkRunner.isRequested { return }
         guard isEnabled else {
             state = .disabled
             return
