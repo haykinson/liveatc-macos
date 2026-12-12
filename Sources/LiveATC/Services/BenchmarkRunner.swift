@@ -117,6 +117,12 @@ enum BenchmarkRunner {
             return { samples, _, icao in
                 try await AppleFileRecognizer.transcribe(samples: samples, icao: icao, useContext: useContext, onDevice: onDevice)
             }
+        case "apple-url":
+            // Control for the buffer-fed path: hand the whole file to the recognizer.
+            try await ensureSpeechAuthorization()
+            return { _, url, icao in
+                try await AppleFileRecognizer.transcribeURL(url: url, icao: icao)
+            }
         case "speechtranscriber", "dictation":
             #if compiler(>=6.2)
             if #available(macOS 26.0, *) {
@@ -200,7 +206,7 @@ private enum AppleFileRecognizer {
             let n = min(chunk, samples.count - i)
             let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n))!
             buf.frameLength = AVAudioFrameCount(n)
-            samples.withUnsafeBufferPointer { p in
+            _ = samples.withUnsafeBufferPointer { p in
                 memcpy(buf.floatChannelData![0], p.baseAddress! + i, n * MemoryLayout<Float>.size)
             }
             request.append(buf)
@@ -208,6 +214,22 @@ private enum AppleFileRecognizer {
         }
         request.endAudio()
 
+        return try await run(rec, request)
+    }
+
+    static func transcribeURL(url: URL, icao: String?) async throws -> String {
+        guard let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US")), rec.isAvailable else {
+            throw NSError(domain: "Benchmark", code: 6, userInfo: [NSLocalizedDescriptionKey: "SFSpeechRecognizer unavailable"])
+        }
+        let request = SFSpeechURLRecognitionRequest(url: url)
+        request.shouldReportPartialResults = false
+        request.addsPunctuation = false
+        let airport = icao.map { Airport(icao: $0, name: "", city: "", country: "") }
+        request.contextualStrings = ATCPhraseology.contextualStrings(for: nil, airport: airport)
+        return try await run(rec, request)
+    }
+
+    private static func run(_ rec: SFSpeechRecognizer, _ request: SFSpeechRecognitionRequest) async throws -> String {
         let once = Once()
         return try await withCheckedThrowingContinuation { cont in
             _ = rec.recognitionTask(with: request) { result, error in

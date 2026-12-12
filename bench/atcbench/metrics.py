@@ -18,7 +18,7 @@ AIRLINES = {
     "piedmont", "horizon", "compass", "mesa", "gojet", "lindbergh", "commutair",
     "fedex", "ups", "giant", "polar", "kalitta", "connie", "ameriflight", "amflight",
     "cactus", "shuttle", "speedbird", "dynasty", "shamrock", "springbok",
-    "airfrans", "lufthansa", "klm", "swiss", "austrian", "iberia", "scandinavian",
+    "airfrance", "airfrans", "easyjet", "sunturk", "eurotrans", "germanwings", "sunexpress", "omanair", "twinjet", "jetstar", "rex", "lufthansa", "klm", "swiss", "austrian", "iberia", "scandinavian",
     "ryanair", "easy", "wizzair", "wizz", "aeroflot", "turkish", "emirates",
     "qatari", "etihad", "saudia", "qantas", "virgin", "singapore", "cathay",
     "korean", "asiana", "eva", "aeromexico", "volaris", "copa", "avianca",

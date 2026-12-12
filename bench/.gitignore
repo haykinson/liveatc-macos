@@ -3,3 +3,5 @@ hyps/
 results/details/
 .venv/
 __pycache__/
+logs/
+.venv-nemo/

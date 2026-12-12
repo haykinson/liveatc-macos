@@ -49,6 +49,18 @@ SPELLING = {
     "decimal": "point", "dot": "point",
 }
 
+# Words that corpora and engines write either joined or split ("ryan air" /
+# "Ryanair", "good bye" / "goodbye"); always compared in the joined form.
+COMPOUNDS = {
+    "goodbye", "ryanair", "easyjet", "skytravel", "pushback", "startup", "takeoff",
+    "standby", "taxiway", "speedbird", "sunturk", "finnair", "eurowings", "germanwings",
+    "eurotrans", "sunexpress", "wizzair", "omanair", "belavia", "twinjet", "airfrance",
+    "airforce", "jetstar", "flybe", "norshuttle", "skywest", "southwest", "jetblue",
+    "airberlin", "airchina", "aircanada", "airindia", "airbaltic", "airdolomiti",
+}
+# Corpus misspellings / variants mapped to the compound spelling.
+VARIANTS = {"airfrans": "airfrance", "goodbye": "goodbye", "gday": "good day", "goodday": "good day"}
+
 FILLERS = {"uh", "um", "uhm", "er", "erm", "ah", "eh", "hm", "hmm", "mm"}
 
 RUNWAY_SUFFIX = {"l": "left", "r": "right", "c": "center"}
@@ -71,9 +83,16 @@ def _split_token(tok: str) -> list[str]:
     if m:
         return list(m.group(1)) + [RUNWAY_SUFFIX[m.group(2)]]
     if any(ch.isdigit() for ch in tok) and tok.isalnum():
+        # "n123ab" -> november 1 2 3 alpha bravo, but "nine0zero" -> nine 0 zero:
+        # letter runs are spelled out only if short (<=2) or vowel-less (dlh).
         out = []
-        for ch in tok:
-            out.append(ch if ch.isdigit() else NATO.get(ch, ch))
+        for run in re.findall(r"\d+|[a-z]+", tok):
+            if run.isdigit():
+                out.extend(run)
+            elif len(run) <= 2 or not re.search(r"[aeiouy]", run):
+                out.extend(NATO.get(ch, ch) for ch in run)
+            else:
+                out.extend(_split_token(run))
         return out
     return [SPELLING.get(tok, tok)]
 
@@ -199,6 +218,17 @@ def _cardinal_to_digits(group: list[str]) -> list[str]:
     return prefix + list(str(total))
 
 
+def _join_compounds(tokens: list[str]) -> list[str]:
+    out: list[str] = []
+    for t in tokens:
+        t = VARIANTS.get(t, t)
+        if out and out[-1] + t in COMPOUNDS:
+            out[-1] = out[-1] + t
+        else:
+            out.extend(t.split())
+    return out
+
+
 def normalize(text: str) -> str:
     if not text:
         return ""
@@ -215,6 +245,7 @@ def normalize(text: str) -> str:
     for raw in s.split():
         tokens.extend(_split_token(raw))
     tokens = [t for t in tokens if t not in FILLERS]
+    tokens = _join_compounds(tokens)
     tokens = _words_to_digits(tokens)
     return " ".join(tokens)
 
