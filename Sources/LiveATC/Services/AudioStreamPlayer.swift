@@ -379,18 +379,6 @@ public class AudioStreamPlayer: ObservableObject {
         self.transcriptionCapturer.onSegmentReady = { segment in
             TranscriptionService.shared.enqueueSpeechSegment(segment)
         }
-        self.transcriptionCapturer.onSpeechStarted = { [weak self] feed, airport in
-            guard let self = self else { return }
-            TranscriptionService.shared.handleSpeechStarted(channel: self.channel, feed: feed, airport: airport)
-        }
-        self.transcriptionCapturer.onAudioChunk = { [weak self] samples in
-            guard let self = self else { return }
-            TranscriptionService.shared.handleAudioChunk(channel: self.channel, samples: samples)
-        }
-        self.transcriptionCapturer.onSpeechEnded = { [weak self] in
-            guard let self = self else { return }
-            TranscriptionService.shared.handleSpeechEnded(channel: self.channel)
-        }
         
         let capturer = self.transcriptionCapturer
         engine.onAudioSamples = { [weak capturer] samples, sampleRate, channels in

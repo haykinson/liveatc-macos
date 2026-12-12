@@ -16,7 +16,7 @@ import Speech
 ///   apple-ondevice    same as apple, but requiresOnDeviceRecognition = true
 ///   speechtranscriber macOS 26 SpeechAnalyzer/SpeechTranscriber (no vocabulary support)
 ///   dictation         macOS 26 SpeechAnalyzer/DictationTranscriber + ATC contextualStrings
-///   whisperkit        WhisperKit with the app's decode options; --model atc|turbo|base|<folder>
+///   whisperkit        WhisperKit with the app's decode options; --model medium (default, the app's model) | <CoreML folder>
 enum BenchmarkRunner {
     static var isRequested: Bool { CommandLine.arguments.contains("--benchmark") }
 
@@ -52,7 +52,7 @@ enum BenchmarkRunner {
         guard let engine = arg("--engine", args),
               let manifestPath = arg("--manifest", args),
               let outPath = arg("--out", args) else {
-            log("usage: LiveATC --benchmark --engine <apple|apple-nocontext|apple-ondevice|speechtranscriber|dictation|whisperkit> --manifest m.jsonl --out o.jsonl [--model medium|atc|turbo|base|/path] [--no-speech-threshold <v|off>] [--window-clip-time <s>] [--limit N]")
+            log("usage: LiveATC --benchmark --engine <apple|apple-nocontext|apple-ondevice|speechtranscriber|dictation|whisperkit> --manifest m.jsonl --out o.jsonl [--model medium|/path/to/coreml-folder] [--no-speech-threshold <v|off>] [--window-clip-time <s>] [--limit N]")
             return 2
         }
         let limit = Int(arg("--limit", args) ?? "0") ?? 0
@@ -135,16 +135,9 @@ enum BenchmarkRunner {
             #endif
             throw NSError(domain: "Benchmark", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(name) needs macOS 26 and Xcode 26"])
         case "whisperkit":
+            // default: the app's ATC model; or any WhisperKit CoreML model folder to compare
             let model = arg("--model", args) ?? "medium"
-            let option: TranscriptionModelOption
-            var customPath = ""
-            switch model {
-            case "medium", "atc-medium": option = .atcMedium
-            case "atc": option = .atc
-            case "turbo": option = .turbo
-            case "base": option = .base
-            default: option = .custom; customPath = model
-            }
+            let folder: String? = (model == "medium") ? nil : model
             let worker = WhisperWorker()
             // --no-speech-threshold <value|off>: benchmark-only decode override
             if let v = arg("--no-speech-threshold", args) {
@@ -155,7 +148,7 @@ enum BenchmarkRunner {
                 worker.windowClipTimeOverride = f
                 log("[bench] windowClipTime override: \(f)")
             }
-            try await worker.initializeModel(option: option, customPath: customPath, onProgress: { _ in })
+            try await worker.initializeModel(modelFolder: folder, onProgress: { _ in })
             // warm-up so the first clip's timing is not dominated by model compilation
             _ = try? await worker.transcribe(audio: [Float](repeating: 0.01, count: 16000))
             return { samples, _, _ in

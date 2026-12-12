@@ -13,14 +13,16 @@ mkdir -p "$OUT"
 
 if [ ! -x "$APP" ]; then (cd .. && ./build_app.sh); fi
 
-# --- current app engines
+# --- Apple engines (benchmark-only; the app itself no longer uses Apple Speech)
 # apple-ondevice needs Siri & Dictation enabled in System Settings
 if [ "$SET" = atcasr ]; then DEF="apple apple-nocontext speechtranscriber dictation"; else DEF="apple speechtranscriber"; fi
 for e in ${APP_ENGINES:-$DEF}; do
   ./run_app.sh $e "$MAN" "$OUT/app-$e.jsonl" $LIMIT || echo "!! $e failed"
 done
-for m in atc turbo base; do
-  ./run_app.sh whisperkit "$MAN" "$OUT/app-whisperkit-$m.jsonl" $LIMIT --model $m || echo "!! whisperkit $m failed"
+# the app's model, plus any other WhisperKit CoreML folders listed in WK_MODELS
+./run_app.sh whisperkit "$MAN" "$OUT/app-default-medium.jsonl" $LIMIT || echo "!! whisperkit medium failed"
+for f in ${WK_MODELS:-}; do
+  ./run_app.sh whisperkit "$MAN" "$OUT/app-whisperkit-$(basename "$f").jsonl" $LIMIT --model "$f" || echo "!! whisperkit $f failed"
 done
 
 # --- python candidates

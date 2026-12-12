@@ -34,6 +34,11 @@ A modern, high-performance native macOS application built with **SwiftUI**, **AV
     - `[▶ Play in COMM 2]`
     - `[★ Save to Library]`
 
+- **Live ATC Transcription (on-device)**:
+  - Each transmission is transcribed on your Mac by a Whisper model fine-tuned for air traffic control ([jacktol/whisper-medium.en-fine-tuned-for-ATC](https://huggingface.co/jacktol/whisper-medium.en-fine-tuned-for-ATC), converted to CoreML for [WhisperKit](https://github.com/argmaxinc/WhisperKit)).
+  - The model loads from `~/Models/whisper-medium.en-atc-coreml` if present, otherwise it downloads once (~1.4 GB) from [haykinson/whisper-medium.en-atc-coreml](https://huggingface.co/haykinson/whisper-medium.en-atc-coreml).
+  - The model was chosen with the benchmark in [`bench/`](bench/README.md).
+
 - **One-Click Live Stream Recording**:
   - Capture radio communications to clean, lossless `.mp3` audio files.
   - Saved to `~/Library/Application Support/LiveATC/Recordings` (or `~/Music/LiveATC_Recordings`).

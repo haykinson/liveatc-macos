@@ -143,54 +143,12 @@ public struct TranscriptionInspectorView: View {
                     .toggleStyle(.switch)
             }
             
-            // Model Picker
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Transcription Engine & Model:")
-                    .font(.system(size: 11, weight: .semibold))
-                
-                Picker("", selection: $transcription.selectedModel) {
-                    ForEach(TranscriptionModelOption.allCases) { opt in
-                        Text(opt.shortName).tag(opt)
-                    }
-                }
-                .pickerStyle(.segmented)
-                
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(transcription.selectedModel.displayName)
-                        .font(.system(size: 11, weight: .bold))
-                    Text(transcription.selectedModel.descriptionText)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            
-            // Custom Model Folder Path Picker (for jacktol/whisper-large-v3-finetuned-for-ATC)
-            if transcription.selectedModel == .custom {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Custom CoreML Model Directory:")
-                        .font(.system(size: 11, weight: .semibold))
-                    
-                    HStack {
-                        TextField("/path/to/whisper-large-v3-atc-coreml", text: $transcription.customModelPath)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
-                        
-                        Button("Browse...") {
-                            let panel = NSOpenPanel()
-                            panel.canChooseFiles = false
-                            panel.canChooseDirectories = true
-                            panel.allowsMultipleSelection = false
-                            panel.prompt = "Select Model Folder"
-                            if panel.runModal() == .OK, let url = panel.url {
-                                transcription.customModelPath = url.path
-                            }
-                        }
-                    }
-                    
-                    Text("Supports fine-tuned ATC models (such as jacktol/whisper-large-v3-finetuned-for-ATC) converted to CoreML packages.")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("ATC Whisper (medium.en, fine-tuned for air traffic control)")
+                    .font(.system(size: 11, weight: .bold))
+                Text("Runs on this Mac. Loaded from ~/Models/whisper-medium.en-atc-coreml, or downloaded once (~1.4 GB) from Hugging Face.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
             }
             
             // Download Progress (if actively downloading)
@@ -400,7 +358,7 @@ public struct TranscriptionInspectorView: View {
         switch transcription.state {
         case .ready: return .green
         case .transcribing: return .orange
-        case .downloading, .requestingPermission: return .yellow
+        case .downloading: return .yellow
         case .loading: return .blue
         case .disabled, .uninitialized: return .gray
         case .error: return .red
