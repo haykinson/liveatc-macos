@@ -21,6 +21,7 @@ cat results/results.md
 | file | what it does |
 |---|---|
 | `prepare_data.py` | downloads public labeled ATC test sets, writes 16 kHz WAV + `data/<set>.jsonl` |
+| `make_synth_us.py` | synthetic US set (macOS TTS through a radio/MP3 chain) for US phraseology and airport names; see `results/context.md` |
 | `make_us_set.py` | cuts transmissions out of your own LiveATC recordings for hand-labeling (US set) |
 | `run_python.py` | runs a Python engine over a manifest -> `hyps/<set>/<name>.jsonl` |
 | `LiveATC --benchmark` | runs the app's WhisperKit path with its exact settings (`--model medium` = the app's model, or `--model <CoreML folder>` for any other WhisperKit conversion), plus self-contained Apple Speech engines kept only for comparison (`Sources/LiveATC/Services/BenchmarkRunner.swift`) |

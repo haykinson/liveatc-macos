@@ -139,6 +139,11 @@ public struct AirportLocationHelper: Sendable {
         "alaska": AirportCoordinate(64.2008, -149.4937)
     ]
     
+    /// Coordinate only when the airport itself is in the table (no state-center fallback).
+    public static func exactCoordinate(for airport: Airport) -> AirportCoordinate? {
+        airportCoordinates[airport.icao.uppercased()]
+    }
+
     /// Resolve coordinate for an airport (first exact, then state/region center)
     public static func coordinate(for airport: Airport) -> AirportCoordinate? {
         let cleanIcao = airport.icao.uppercased()

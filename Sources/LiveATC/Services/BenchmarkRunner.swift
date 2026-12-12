@@ -52,7 +52,7 @@ enum BenchmarkRunner {
         guard let engine = arg("--engine", args),
               let manifestPath = arg("--manifest", args),
               let outPath = arg("--out", args) else {
-            log("usage: LiveATC --benchmark --engine <apple|apple-nocontext|apple-ondevice|speechtranscriber|dictation|whisperkit> --manifest m.jsonl --out o.jsonl [--model medium|/path/to/coreml-folder] [--no-speech-threshold <v|off>] [--window-clip-time <s>] [--limit N]")
+            log("usage: LiveATC --benchmark --engine <apple|apple-nocontext|apple-ondevice|speechtranscriber|dictation|whisperkit> --manifest m.jsonl --out o.jsonl [--model medium|/path/to/coreml-folder] [--no-speech-threshold <v|off>] [--window-clip-time <s>] [--context on|prompt|correct|off] [--limit N]")
             return 2
         }
         let limit = Int(arg("--limit", args) ?? "0") ?? 0
@@ -106,6 +106,8 @@ enum BenchmarkRunner {
         }
     }
 
+    nonisolated(unsafe) private static var loggedContexts = Set<String>()
+
     typealias Transcribe = @Sendable ([Float], URL, String?) async throws -> String
 
     private static func makeEngine(_ name: String, args: [String]) async throws -> Transcribe {
@@ -148,11 +150,22 @@ enum BenchmarkRunner {
                 worker.windowClipTimeOverride = f
                 log("[bench] windowClipTime override: \(f)")
             }
+            // --context <on|prompt|correct|off>: airport context from the manifest's "airport" ICAO
+            // (default on = prompt + facility-name correction, as in the app)
+            let ctxMode = arg("--context", args) ?? "on"
+            worker.contextPromptEnabled = ctxMode == "on" || ctxMode == "prompt"
+            worker.facilityCorrectionEnabled = ctxMode == "on" || ctxMode == "correct"
+            log("[bench] context: \(ctxMode)")
             try await worker.initializeModel(modelFolder: folder, onProgress: { _ in })
             // warm-up so the first clip's timing is not dominated by model compilation
             _ = try? await worker.transcribe(audio: [Float](repeating: 0.01, count: 16000))
-            return { samples, _, _ in
-                try await worker.transcribe(audio: samples) ?? ""
+            return { samples, _, icao in
+                let context = icao.flatMap { AirportCatalog.byIcao[$0.uppercased()] }.flatMap { ATCContext.make(for: $0) }
+                if let icao, let context, !loggedContexts.contains(icao) {
+                    loggedContexts.insert(icao)
+                    log("[bench] \(icao) context: \(context.facilityNames) | prompt: \(context.prompt)")
+                }
+                return try await worker.transcribe(audio: samples, context: context) ?? ""
             }
         default:
             throw NSError(domain: "Benchmark", code: 2, userInfo: [NSLocalizedDescriptionKey: "unknown engine \(name)"])

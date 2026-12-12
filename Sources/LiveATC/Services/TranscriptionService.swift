@@ -135,7 +135,12 @@ final class WhisperWorker: @unchecked Sendable {
         NSLog("[Transcription] WhisperKit initialized successfully for %@", identifier)
     }
     
-    func transcribe(audio: [Float]) async throws -> String? {
+    /// Benchmark-only: turn off the context prompt / facility-name correction.
+    var contextPromptEnabled = true
+    var facilityCorrectionEnabled = true
+    private var promptTokenCache: [String: [Int]] = [:]
+
+    func transcribe(audio: [Float], context: ATCContext? = nil) async throws -> String? {
         guard let kit = whisperKit else {
             throw NSError(domain: "TranscriptionService", code: -3, userInfo: [NSLocalizedDescriptionKey: "WhisperKit is not initialized"])
         }
@@ -166,10 +171,51 @@ final class WhisperWorker: @unchecked Sendable {
         NSLog("[Transcription] Transcribing segment: %.2fs (%d samples), orig peak: %.3f, rms: %.4f -> scaled %.1fx",
               durationSec, audio.count, peak, rms, scale)
         
-        // 2. Decode options: Use fast greedy decoding with KV-cache prefilling
-        // NOTE: We intentionally do NOT set promptTokens here because WhisperKit's
-        // promptTokens implementation bypasses the prefill cache and causes premature
-        // early-stop at token 0.
+        // 2. Decode with the feed's context as a Whisper prompt (airport + neighbour names and
+        // US phraseology, see ATCContext). WhisperKit skips its prefill KV cache when a prompt
+        // is set, which costs a little time per segment.
+        let promptTokens = contextPromptEnabled ? context.flatMap { $0.usePrompt ? promptTokensFor($0, kit: kit) : nil } : nil
+        let startTime = CFAbsoluteTimeGetCurrent()
+        var rawText = try await decode(kit, normalizedAudio, promptTokens: promptTokens)
+
+        // A prompt can make Whisper cut a short, unclear transmission down to one prompt-like
+        // word ("five", "papa"). If that happens on a clip longer than 1.5 s, also decode
+        // without the prompt and keep the longer reading.
+        if promptTokens != nil, durationSec > 1.5, rawText.split(separator: " ").count <= 2 {
+            let plain = try await decode(kit, normalizedAudio, promptTokens: nil)
+            if plain.split(separator: " ").count > rawText.split(separator: " ").count {
+                NSLog("[Transcription] Prompted '%@' looked truncated; using unprompted '%@'", rawText, plain)
+                rawText = plain
+            }
+        }
+        let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+        NSLog("[Transcription] Inference finished in %.2fs. Raw text: '%@'", elapsed, rawText)
+        
+        guard var cleaned = sanitizeTranscript(rawText) else {
+            if !rawText.isEmpty { NSLog("[Transcription] Filtered out candidate: '%@'", rawText) }
+            return nil
+        }
+        if facilityCorrectionEnabled, let context {
+            let corrected = context.correctFacilityNames(cleaned)
+            if corrected != cleaned {
+                NSLog("[Transcription] Facility names corrected: '%@' -> '%@'", cleaned, corrected)
+                cleaned = corrected
+            }
+        }
+        NSLog("[Transcription] Accepted transcript: '%@'", cleaned)
+        return cleaned
+    }
+
+    private func promptTokensFor(_ context: ATCContext, kit: WhisperKit) -> [Int]? {
+        if let cached = promptTokenCache[context.prompt] { return cached }
+        guard let tokenizer = kit.tokenizer else { return nil }
+        let tokens = tokenizer.encode(text: " " + context.prompt)
+            .filter { $0 < tokenizer.specialTokens.specialTokenBegin }
+        promptTokenCache[context.prompt] = tokens
+        return tokens
+    }
+
+    private func decode(_ kit: WhisperKit, _ audio: [Float], promptTokens: [Int]?) async throws -> String {
         var decodeOptions = DecodingOptions(
             verbose: false,
             task: .transcribe,
@@ -178,9 +224,10 @@ final class WhisperWorker: @unchecked Sendable {
             temperatureFallbackCount: 1,
             sampleLength: 224,
             usePrefillPrompt: true,
-            usePrefillCache: true,
+            usePrefillCache: promptTokens == nil,
             skipSpecialTokens: true,
             withoutTimestamps: true,
+            promptTokens: promptTokens,
             suppressBlank: true
         )
         decodeOptions.firstTokenLogProbThreshold = nil // prevent false rejection on airband distortion
@@ -190,22 +237,8 @@ final class WhisperWorker: @unchecked Sendable {
         decodeOptions.windowClipTime = 0
         if let override = noSpeechThresholdOverride { decodeOptions.noSpeechThreshold = override }
         if let override = windowClipTimeOverride { decodeOptions.windowClipTime = override }
-        
-        let startTime = CFAbsoluteTimeGetCurrent()
-        let results = try await kit.transcribe(audioArray: normalizedAudio, decodeOptions: decodeOptions)
-        let elapsed = CFAbsoluteTimeGetCurrent() - startTime
-        
-        let rawText = results.map { $0.text }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        NSLog("[Transcription] Inference finished in %.2fs. Raw text: '%@'", elapsed, rawText)
-        
-        let cleaned = sanitizeTranscript(rawText)
-        if let cleaned = cleaned {
-            NSLog("[Transcription] Accepted transcript: '%@'", cleaned)
-        } else if !rawText.isEmpty {
-            NSLog("[Transcription] Filtered out candidate: '%@'", rawText)
-        }
-        
-        return cleaned
+        let results = try await kit.transcribe(audioArray: audio, decodeOptions: decodeOptions)
+        return results.map { $0.text }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
     
     private func sanitizeTranscript(_ text: String) -> String? {
@@ -372,7 +405,7 @@ public class TranscriptionService: ObservableObject {
             }
             
             do {
-                if let text = try await workerRef.transcribe(audio: segment.audio) {
+                if let text = try await workerRef.transcribe(audio: segment.audio, context: ATCContext.make(for: segment.airport)) {
                     await MainActor.run { [weak self] in
                         guard let self = self else { return }
                         let entry = TranscriptEntry(
