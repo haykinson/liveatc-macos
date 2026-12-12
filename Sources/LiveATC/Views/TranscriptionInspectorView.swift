@@ -34,7 +34,7 @@ public struct TranscriptionInspectorView: View {
             
             if !searchText.isEmpty {
                 let q = searchText.lowercased()
-                let matchesText = entry.text.lowercased().contains(q)
+                let matchesText = entry.text.lowercased().contains(q) || (entry.callsign?.lowercased().contains(q) ?? false)
                 let matchesIcao = entry.icao?.lowercased().contains(q) ?? false
                 let matchesFeed = entry.feedName.lowercased().contains(q)
                 return matchesText || matchesIcao || matchesFeed
@@ -316,12 +316,16 @@ public struct TranscriptionInspectorView: View {
                 .help("Copy transmission text")
             }
             
-            // Decoded Text
-            Text(entry.text)
+            // Who is talking + decoded text
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                SpeakerChipView(entry: entry, fontSize: 11)
+                    .fixedSize()
+                Text(entry.text)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(10)
         .background(Color(nsColor: .controlBackgroundColor))
@@ -330,6 +334,9 @@ public struct TranscriptionInspectorView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(accentColor.opacity(0.2), lineWidth: 1)
         )
+        // Pilots' lines sit slightly indented so an exchange reads as a conversation.
+        .padding(.leading, entry.speaker == .pilot ? 28 : 0)
+        .padding(.trailing, entry.speaker == .controller ? 28 : 0)
     }
     
     // MARK: - Empty State

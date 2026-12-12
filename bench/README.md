@@ -25,6 +25,7 @@ cat results/results.md
 | `make_us_set.py` | cuts transmissions out of your own LiveATC recordings for hand-labeling (US set) |
 | `run_python.py` | runs a Python engine over a manifest -> `hyps/<set>/<name>.jsonl` |
 | `LiveATC --benchmark` | runs the app's WhisperKit path with its exact settings (`--model medium` = the app's model, or `--model <CoreML folder>` for any other WhisperKit conversion), plus self-contained Apple Speech engines kept only for comparison (`Sources/LiveATC/Services/BenchmarkRunner.swift`) |
+| `LiveATC --benchmark --replay feed.wav --airport KJFK --out conv.txt` | replays a recorded feed (16 kHz WAV, e.g. `ffmpeg -i rec.mp3 -ar 16000 -ac 1 feed.wav`) through the live path: segmentation per transmission, Whisper, controller/pilot labels. `--reuse conv.txt` re-labels without Whisper |
 | `run_app.sh` | launches one `--benchmark` run through `open` (direct launch aborts on the speech-permission check) |
 | `score.py` | WER + number accuracy + callsign accuracy + real-time factor -> `results/results.md` |
 | `atcbench/normalize.py` | ATC-aware normalization (digits, ICAO alphabet, FL350, 121.5, 28R...) |

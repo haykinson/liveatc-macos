@@ -11,14 +11,25 @@ public struct SpeechSegment: Sendable {
     public let airport: Airport?
     public let timestamp: Date
     public let duration: TimeInterval
-    
+    /// Median level of the transmission in dBFS (squelch-open frames); used to tell
+    /// controller from pilot.
+    public let levelDb: Float
+    public let boundary: Boundary
+
+    /// What ended the segment.
+    public enum Boundary: String, Sendable {
+        case squelchBreak, silence, maxLength, flush
+    }
+
     public init(
         audio: [Float],
         channel: RadioChannel,
         feed: ATCFeed,
         airport: Airport?,
         timestamp: Date = Date(),
-        duration: TimeInterval
+        duration: TimeInterval,
+        levelDb: Float = -90,
+        boundary: Boundary = .silence
     ) {
         self.audio = audio
         self.channel = channel
@@ -26,6 +37,8 @@ public struct SpeechSegment: Sendable {
         self.airport = airport
         self.timestamp = timestamp
         self.duration = duration
+        self.levelDb = levelDb
+        self.boundary = boundary
     }
 }
 
@@ -300,6 +313,7 @@ public class TranscriptionService: ObservableObject {
     @Published public var latestEntryComm2: TranscriptEntry?
     
     private let worker = WhisperWorker()
+    private let speakerLabeler = SpeakerLabeler()
     
     private var segmentQueue: [SpeechSegment] = []
     private var isProcessingQueue: Bool = false
@@ -363,8 +377,9 @@ public class TranscriptionService: ObservableObject {
     nonisolated public func enqueueSpeechSegment(_ segment: SpeechSegment) {
         Task { @MainActor in
             guard TranscriptionService.shared.isEnabled else { return }
-            // Bound backlog queue to at most 3 segments so transcription stays near real-time
-            if TranscriptionService.shared.segmentQueue.count >= 3 {
+            // Bound the backlog so transcription stays near real-time. Segments are now one
+            // transmission each (short), so allow a few more than before.
+            if TranscriptionService.shared.segmentQueue.count >= 5 {
                 let dropped = TranscriptionService.shared.segmentQueue.removeFirst()
                 NSLog("[Transcription] Dropping lagged segment: %.2fs", dropped.duration)
             }
@@ -408,7 +423,16 @@ public class TranscriptionService: ObservableObject {
                 if let text = try await workerRef.transcribe(audio: segment.audio, context: ATCContext.make(for: segment.airport)) {
                     await MainActor.run { [weak self] in
                         guard let self = self else { return }
+                        let label = self.speakerLabeler.label(
+                            text: text,
+                            levelDb: segment.levelDb,
+                            feedKey: "\(segment.channel.rawValue)|\(segment.feed.id)"
+                        )
+                        NSLog("[Transcription] Speaker %@ (text %.1f, level %.1f dB -> audio %.1f), callsign %@, ended by %@",
+                              label.role?.rawValue ?? "unknown", label.textScore, segment.levelDb, label.audioScore,
+                              label.callsign ?? "-", segment.boundary.rawValue)
                         let entry = TranscriptEntry(
+                            timestamp: segment.timestamp,
                             channel: segment.channel,
                             icao: segment.airport?.icao,
                             airportName: segment.airport?.name,
@@ -416,7 +440,9 @@ public class TranscriptionService: ObservableObject {
                             frequency: segment.feed.frequency,
                             text: text,
                             duration: segment.duration,
-                            isStreaming: false
+                            isStreaming: false,
+                            speaker: label.role,
+                            callsign: label.callsign
                         )
                         
                         self.addFinalEntry(entry)
@@ -443,7 +469,8 @@ public class TranscriptionService: ObservableObject {
     
     public func copyAllTranscripts() -> String {
         return recentEntries.map { entry in
-            "[\(entry.formattedTime)] [\(entry.channel.rawValue)] [\(entry.icao ?? "ATC")] \(entry.feedName): \(entry.text)"
+            let who = entry.speakerLabel.map { " \($0):" } ?? ""
+            return "[\(entry.formattedTime)] [\(entry.channel.rawValue)] [\(entry.icao ?? "ATC")] \(entry.feedName):\(who) \(entry.text)"
         }.reversed().joined(separator: "\n")
     }
 }

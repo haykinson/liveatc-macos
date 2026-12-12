@@ -345,6 +345,7 @@ private struct CommTranscriptionRow: View {
             }
             
             if let entry = entry {
+                SpeakerChipView(entry: entry, fontSize: 9)
                 Text(entry.text + (entry.isStreaming ? " ▋" : ""))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(.primary)

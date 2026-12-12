@@ -106,6 +106,9 @@ public struct LiveTranscriptionBarView: View {
                             .layoutPriority(1)
                     }
                     
+                    SpeakerChipView(entry: entry)
+                        .layoutPriority(1)
+                    
                     Text(entry.text + (entry.isStreaming ? " ▋" : ""))
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .lineLimit(1)

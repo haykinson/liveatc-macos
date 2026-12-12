@@ -49,6 +49,9 @@ enum BenchmarkRunner {
     }
 
     static func run(arguments args: [String]) async -> Int32 {
+        if let replayPath = arg("--replay", args) {
+            return await replay(path: replayPath, args: args)
+        }
         guard let engine = arg("--engine", args),
               let manifestPath = arg("--manifest", args),
               let outPath = arg("--out", args) else {
@@ -169,6 +172,79 @@ enum BenchmarkRunner {
             }
         default:
             throw NSError(domain: "Benchmark", code: 2, userInfo: [NSLocalizedDescriptionKey: "unknown engine \(name)"])
+        }
+    }
+
+    /// Replays a recorded feed (16 kHz WAV) through the live path: the app's capturer, in
+    /// 1.5 s bursts like the network delivers them, then Whisper and the speaker labeler.
+    /// Writes one line per transmission so segmentation and labels can be checked by ear.
+    ///
+    ///   LiveATC --benchmark --replay feed.wav --airport KJFK --out conversation.txt
+    private static func replay(path: String, args: [String]) async -> Int32 {
+        guard let outPath = arg("--out", args) else {
+            log("usage: LiveATC --benchmark --replay feed16k.wav --out out.txt [--airport ICAO] [--no-asr]")
+            return 2
+        }
+        do {
+            let samples = try loadWav16k(path)
+            let icao = arg("--airport", args)?.uppercased()
+            let airport = icao.flatMap { AirportCatalog.byIcao[$0] }
+            let feed = ATCFeed(name: "replay", mount: URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
+            let capturer = AudioTranscriptionCapturer(channel: .comm1)
+            capturer.setStation(feed: feed, airport: airport)
+            let base = Date(timeIntervalSince1970: 0)
+            nonisolated(unsafe) var fed = 0
+            capturer.clock = { base.addingTimeInterval(Double(fed) / 16000) }
+            nonisolated(unsafe) var segments: [SpeechSegment] = []
+            capturer.onSegmentReady = { segments.append($0) }
+            let burst = 24000
+            var pos = 0
+            while pos < samples.count {
+                let end = min(samples.count, pos + burst)
+                fed = end
+                capturer.processAudio(samples: Array(samples[pos..<end]), sampleRate: 16000, channels: 1)
+                pos = end
+            }
+            capturer.flushAndReset()
+            log("[replay] \(segments.count) transmissions from \(String(format: "%.0f", Double(samples.count) / 16000)) s of audio")
+
+            // --reuse <earlier replay output>: take the text from there (tuning the labeler
+            // without running Whisper again); matched by start time.
+            var reused: [String: String] = [:]
+            if let prev = arg("--reuse", args) {
+                for line in try String(contentsOfFile: prev, encoding: .utf8).split(separator: "\n") {
+                    let start = line.prefix(7).trimmingCharacters(in: .whitespaces)
+                    guard let bar = line.range(of: " | ") else { continue }
+                    var text = String(line[bar.upperBound...])
+                    if let paren = text.range(of: "  (", options: .backwards) { text = String(text[..<paren.lowerBound]) }
+                    reused[start] = text
+                }
+            }
+            let worker = WhisperWorker()
+            let asr = !args.contains("--no-asr") && reused.isEmpty
+            if asr { try await worker.initializeModel(onProgress: { _ in }) }
+            let context = ATCContext.make(for: airport)
+            let labeler = SpeakerLabeler()
+            var lines: [String] = []
+            for seg in segments {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                let startKey = String(format: "%.2f", seg.timestamp.timeIntervalSince(base))
+                let text = asr ? (try await worker.transcribe(audio: seg.audio, context: context) ?? "") : (reused[startKey] ?? "")
+                let dt = CFAbsoluteTimeGetCurrent() - t0
+                let label = labeler.label(text: text, levelDb: seg.levelDb, feedKey: feed.id)
+                let who = label.role?.rawValue ?? "?"
+                let line = String(format: "%7.2f %5.2fs %6.1fdB %-12@ %-10@ text%+.1f audio%+.1f %-18@ | %@  (%.2fs)",
+                                  seg.timestamp.timeIntervalSince(base), seg.duration, seg.levelDb,
+                                  seg.boundary.rawValue as NSString, who as NSString, label.textScore, label.audioScore,
+                                  (label.callsign ?? "-") as NSString, text as NSString, dt)
+                log(line)
+                lines.append(line)
+            }
+            try (lines.joined(separator: "\n") + "\n").write(toFile: outPath, atomically: true, encoding: .utf8)
+            return 0
+        } catch {
+            log("[replay] failed: \(error)")
+            return 1
         }
     }
 
