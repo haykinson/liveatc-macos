@@ -1,0 +1,13 @@
+# core (data prep + scoring)
+numpy
+scipy
+soundfile
+soxr
+jiwer
+datasets>=3
+# engines: install what you test
+torch
+transformers
+mlx-whisper
+parakeet-mlx
+# nemo_toolkit[asr]   # heavy; only for .nemo checkpoints (qenneth ATC Parakeet)

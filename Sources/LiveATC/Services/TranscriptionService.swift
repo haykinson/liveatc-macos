@@ -102,7 +102,7 @@ public enum TranscriptionServiceState: Equatable, Sendable {
 }
 
 // MARK: - Dedicated Background Whisper Worker
-private final class WhisperWorker: @unchecked Sendable {
+final class WhisperWorker: @unchecked Sendable {
     private var whisperKit: WhisperKit?
     private var currentModelIdentifier: String?
     

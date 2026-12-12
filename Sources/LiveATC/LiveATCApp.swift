@@ -8,6 +8,9 @@ struct LiveATCApp: App {
     
     init() {
         NSWindow.allowsAutomaticWindowTabbing = false
+        if BenchmarkRunner.isRequested {
+            BenchmarkRunner.start()
+        }
     }
     
     var body: some Scene {

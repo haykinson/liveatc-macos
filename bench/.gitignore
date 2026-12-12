@@ -1,0 +1,5 @@
+data/
+hyps/
+results/details/
+.venv/
+__pycache__/

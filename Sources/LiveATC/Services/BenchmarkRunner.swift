@@ -1,0 +1,272 @@
+import Foundation
+import AVFoundation
+import Speech
+
+/// Headless benchmark mode: runs the app's own recognizers over a manifest of
+/// 16 kHz WAV clips (written by bench/prepare_data.py) and writes one JSON line
+/// per clip, so Apple Speech and WhisperKit are measured with exactly the
+/// settings the app uses live.
+///
+///   LiveATC.app/Contents/MacOS/LiveATC --benchmark --engine apple \
+///       --manifest bench/data/atcasr.jsonl --out bench/hyps/atcasr/apple.jsonl
+///
+/// Engines:
+///   apple             SFSpeechRecognizer + ATC contextualStrings (the app's live path)
+///   apple-nocontext   same, without contextualStrings
+///   apple-ondevice    same as apple, but requiresOnDeviceRecognition = true
+///   speechtranscriber macOS 26 SpeechAnalyzer/SpeechTranscriber (no vocabulary support)
+///   dictation         macOS 26 SpeechAnalyzer/DictationTranscriber + ATC contextualStrings
+///   whisperkit        WhisperKit with the app's decode options; --model atc|turbo|base|<folder>
+enum BenchmarkRunner {
+    static var isRequested: Bool { CommandLine.arguments.contains("--benchmark") }
+
+    static func start() {
+        Task.detached(priority: .userInitiated) {
+            let code = await run(arguments: CommandLine.arguments)
+            exit(code)
+        }
+    }
+
+    struct Clip: Decodable {
+        let id: String
+        let audio: String
+        let airport: String?
+    }
+
+    struct Output: Encodable {
+        let id: String
+        let hyp: String
+        let seconds: Double
+    }
+
+    private static func arg(_ name: String, _ args: [String]) -> String? {
+        guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+
+    private static func log(_ s: String) {
+        FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
+    }
+
+    static func run(arguments args: [String]) async -> Int32 {
+        guard let engine = arg("--engine", args),
+              let manifestPath = arg("--manifest", args),
+              let outPath = arg("--out", args) else {
+            log("usage: LiveATC --benchmark --engine <apple|apple-nocontext|apple-ondevice|speechtranscriber|dictation|whisperkit> --manifest m.jsonl --out o.jsonl [--model atc|turbo|base|/path] [--limit N]")
+            return 2
+        }
+        let limit = Int(arg("--limit", args) ?? "0") ?? 0
+
+        do {
+            var clips = try String(contentsOfFile: manifestPath, encoding: .utf8)
+                .split(separator: "\n")
+                .compactMap { try? JSONDecoder().decode(Clip.self, from: Data($0.utf8)) }
+            if limit > 0 { clips = Array(clips.prefix(limit)) }
+
+            // Resume support: skip clips already in the output file.
+            let outURL = URL(fileURLWithPath: outPath)
+            try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var done = Set<String>()
+            if let existing = try? String(contentsOf: outURL, encoding: .utf8) {
+                for line in existing.split(separator: "\n") {
+                    if let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let id = o["id"] as? String {
+                        done.insert(id)
+                    }
+                }
+            } else {
+                FileManager.default.createFile(atPath: outPath, contents: nil)
+            }
+            let handle = try FileHandle(forWritingTo: outURL)
+            handle.seekToEndOfFile()
+
+            let transcribe = try await makeEngine(engine, args: args)
+            log("[bench] engine \(engine) ready, \(clips.count) clips (\(done.count) already done)")
+
+            for (k, clip) in clips.enumerated() where !done.contains(clip.id) {
+                let samples = try loadWav16k(clip.audio)
+                let t0 = CFAbsoluteTimeGetCurrent()
+                var text = ""
+                do {
+                    text = try await transcribe(samples, URL(fileURLWithPath: clip.audio), clip.airport)
+                } catch {
+                    log("[bench] \(clip.id): error \(error.localizedDescription)")
+                }
+                let dt = CFAbsoluteTimeGetCurrent() - t0
+                let line = try JSONEncoder().encode(Output(id: clip.id, hyp: text, seconds: dt))
+                handle.write(line)
+                handle.write("\n".data(using: .utf8)!)
+                if k % 25 == 0 { log("[bench] [\(k + 1)/\(clips.count)] \(String(format: "%.2f", dt))s \(text.prefix(80))") }
+            }
+            try handle.close()
+            log("[bench] done -> \(outPath)")
+            return 0
+        } catch {
+            log("[bench] failed: \(error)")
+            return 1
+        }
+    }
+
+    typealias Transcribe = @Sendable ([Float], URL, String?) async throws -> String
+
+    private static func makeEngine(_ name: String, args: [String]) async throws -> Transcribe {
+        switch name {
+        case "apple", "apple-nocontext", "apple-ondevice":
+            try await ensureSpeechAuthorization()
+            let useContext = name != "apple-nocontext"
+            let onDevice = name == "apple-ondevice"
+            return { samples, _, icao in
+                try await AppleFileRecognizer.transcribe(samples: samples, icao: icao, useContext: useContext, onDevice: onDevice)
+            }
+        case "speechtranscriber", "dictation":
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                let dictation = name == "dictation"
+                try await AnalyzerRecognizer.prepare(dictation: dictation)
+                return { _, url, icao in
+                    try await AnalyzerRecognizer.transcribe(url: url, icao: icao, dictation: dictation)
+                }
+            }
+            #endif
+            throw NSError(domain: "Benchmark", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(name) needs macOS 26 and Xcode 26"])
+        case "whisperkit":
+            let model = arg("--model", args) ?? "atc"
+            let option: TranscriptionModelOption
+            var customPath = ""
+            switch model {
+            case "atc": option = .atc
+            case "turbo": option = .turbo
+            case "base": option = .base
+            default: option = .custom; customPath = model
+            }
+            let worker = WhisperWorker()
+            try await worker.initializeModel(option: option, customPath: customPath, onProgress: { _ in })
+            // warm-up so the first clip's timing is not dominated by model compilation
+            _ = try? await worker.transcribe(audio: [Float](repeating: 0.01, count: 16000))
+            return { samples, _, _ in
+                try await worker.transcribe(audio: samples) ?? ""
+            }
+        default:
+            throw NSError(domain: "Benchmark", code: 2, userInfo: [NSLocalizedDescriptionKey: "unknown engine \(name)"])
+        }
+    }
+
+    private static func ensureSpeechAuthorization() async throws {
+        let status: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { cont in
+            SFSpeechRecognizer.requestAuthorization { cont.resume(returning: $0) }
+        }
+        guard status == .authorized else {
+            throw NSError(domain: "Benchmark", code: 4, userInfo: [NSLocalizedDescriptionKey: "Speech recognition not authorized (\(status.rawValue))"])
+        }
+    }
+
+    static func loadWav16k(_ path: String) throws -> [Float] {
+        let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+        let format = file.processingFormat
+        guard format.sampleRate == 16000 else {
+            throw NSError(domain: "Benchmark", code: 5, userInfo: [NSLocalizedDescriptionKey: "\(path): expected 16 kHz, got \(format.sampleRate)"])
+        }
+        guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)) else { return [] }
+        try file.read(into: buf)
+        guard let ch = buf.floatChannelData else { return [] }
+        return Array(UnsafeBufferPointer(start: ch[0], count: Int(buf.frameLength)))
+    }
+}
+
+/// Mirrors AppleSpeechChannelWorker's request configuration, fed from a clip
+/// in 100 ms chunks the way the live capturer feeds it.
+private enum AppleFileRecognizer {
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fired = false
+        func fire() -> Bool { lock.lock(); defer { lock.unlock() }; if fired { return false }; fired = true; return true }
+    }
+
+    static func transcribe(samples: [Float], icao: String?, useContext: Bool, onDevice: Bool) async throws -> String {
+        guard let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US")), rec.isAvailable else {
+            throw NSError(domain: "Benchmark", code: 6, userInfo: [NSLocalizedDescriptionKey: "SFSpeechRecognizer unavailable"])
+        }
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = false
+        request.addsPunctuation = false
+        if onDevice { request.requiresOnDeviceRecognition = true }
+        if useContext {
+            let airport = icao.map { Airport(icao: $0, name: "", city: "", country: "") }
+            request.contextualStrings = ATCPhraseology.contextualStrings(for: nil, airport: airport)
+        }
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+        let chunk = 1600
+        var i = 0
+        while i < samples.count {
+            let n = min(chunk, samples.count - i)
+            let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n))!
+            buf.frameLength = AVAudioFrameCount(n)
+            samples.withUnsafeBufferPointer { p in
+                memcpy(buf.floatChannelData![0], p.baseAddress! + i, n * MemoryLayout<Float>.size)
+            }
+            request.append(buf)
+            i += n
+        }
+        request.endAudio()
+
+        let once = Once()
+        return try await withCheckedThrowingContinuation { cont in
+            _ = rec.recognitionTask(with: request) { result, error in
+                if let result, result.isFinal {
+                    if once.fire() { cont.resume(returning: result.bestTranscription.formattedString) }
+                } else if let error {
+                    // "No speech detected" (1110) is a valid empty result, not a failure
+                    if once.fire() {
+                        let ns = error as NSError
+                        if ns.code == 1110 || ns.code == 203 { cont.resume(returning: "") } else { cont.resume(throwing: error) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#if compiler(>=6.2)
+@available(macOS 26.0, *)
+private enum AnalyzerRecognizer {
+    static let locale = Locale(identifier: "en-US")
+
+    static func prepare(dictation: Bool) async throws {
+        let module: any SpeechModule = dictation
+            ? DictationTranscriber(locale: locale, preset: .shortDictation)
+            : SpeechTranscriber(locale: locale, preset: .transcription)
+        if let req = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+            try await req.downloadAndInstall()
+        }
+    }
+
+    static func transcribe(url: URL, icao: String?, dictation: Bool) async throws -> String {
+        let file = try AVAudioFile(forReading: url)
+        if dictation {
+            let t = DictationTranscriber(locale: locale, preset: .shortDictation)
+            let analyzer = SpeechAnalyzer(modules: [t])
+            let ctx = AnalysisContext()
+            let airport = icao.map { Airport(icao: $0, name: "", city: "", country: "") }
+            ctx.contextualStrings[AnalysisContext.ContextualStringsTag("atc")] =
+                ATCPhraseology.contextualStrings(for: nil, airport: airport)
+            try await analyzer.setContext(ctx)
+            async let text = t.results.reduce(into: "") { acc, r in acc += String(r.text.characters) }
+            if let last = try await analyzer.analyzeSequence(from: file) {
+                try await analyzer.finalizeAndFinish(through: last)
+            } else {
+                await analyzer.cancelAndFinishNow()
+            }
+            return try await text
+        } else {
+            let t = SpeechTranscriber(locale: locale, preset: .transcription)
+            let analyzer = SpeechAnalyzer(modules: [t])
+            async let text = t.results.reduce(into: "") { acc, r in acc += String(r.text.characters) }
+            if let last = try await analyzer.analyzeSequence(from: file) {
+                try await analyzer.finalizeAndFinish(through: last)
+            } else {
+                await analyzer.cancelAndFinishNow()
+            }
+            return try await text
+        }
+    }
+}
+#endif
