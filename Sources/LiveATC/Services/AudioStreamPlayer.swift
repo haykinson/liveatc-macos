@@ -456,8 +456,9 @@ public class AudioStreamPlayer: ObservableObject {
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
         
-        transcriptionCapturer.reset()
         engine.stop()
+        // after the engine stops, so its last samples are included
+        transcriptionCapturer.flushAndReset()
         
         status = .stopped
         stopVisualizerTimer()

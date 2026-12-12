@@ -196,6 +196,32 @@ public final class AudioTranscriptionCapturer: @unchecked Sendable {
         return peak >= 0.040 && rms >= max(0.010, noiseFloorRms * 1.3)
     }
     
+    /// Send any transmission still being captured to the recognizer, then reset.
+    /// Used when playback stops: a segment normally completes only after `hangTime`
+    /// of silence, so without this a transmission cut off by Stop is never transcribed.
+    public func flushAndReset() {
+        var segmentToEmit: SpeechSegment?
+        os_unfair_lock_lock(&lock)
+        if isCapturingSegment, let feed = activeFeed {
+            let duration = Double(currentSegment.count) / targetSampleRate
+            if duration >= minSegmentDuration && hasSpeechContent(currentSegment) {
+                segmentToEmit = SpeechSegment(
+                    audio: currentSegment,
+                    channel: channel,
+                    feed: feed,
+                    airport: activeAirport,
+                    timestamp: segmentStartTime,
+                    duration: duration
+                )
+            }
+        }
+        os_unfair_lock_unlock(&lock)
+        reset()
+        if let segment = segmentToEmit {
+            onSegmentReady?(segment)
+        }
+    }
+    
     /// Reset internal state when stream stops or tunes
     public func reset() {
         os_unfair_lock_lock(&lock)
